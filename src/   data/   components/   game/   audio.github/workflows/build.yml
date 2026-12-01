@@ -1,0 +1,8 @@
+src/
+  data/
+  components/
+  game/
+  audio/
+  services/
+  main.tsx
+  App.tsx
