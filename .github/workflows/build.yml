@@ -36,7 +36,8 @@ jobs:
       - name: Init Capacitor Android
         run: |
           rm -f capacitor.config.ts
-          npx cap init "Malachi Rugby League" com.malachi.rugbyleague --web-dir=dist
+          echo '{"appId":"com.malachi.rugbyleague","appName":"Malachi Rugby League","webDir":"dist"}' > capacitor.config.json
+          cat capacitor.config.json
           npx cap add android
           npx cap sync android
 
