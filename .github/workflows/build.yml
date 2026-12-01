@@ -35,6 +35,7 @@ jobs:
 
       - name: Init Capacitor Android
         run: |
+          rm -f capacitor.config.ts
           npx cap init "Malachi Rugby League" com.malachi.rugbyleague --web-dir=dist
           npx cap add android
           npx cap sync android
