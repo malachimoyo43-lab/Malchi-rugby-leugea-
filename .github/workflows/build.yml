@@ -18,17 +18,17 @@ jobs:
         with:
           node-version: 20
 
-      - name: Setup Java 21
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '17'
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Install Capacitor
-        run: npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+      - name: Install Capacitor 6
+        run: npm install --legacy-peer-deps @capacitor/core@6.2.2 @capacitor/cli@6.2.2 @capacitor/android@6.2.2
 
       - name: Build Web Game
         run: npm run build
@@ -36,6 +36,7 @@ jobs:
       - name: Init Capacitor Android
         run: |
           rm -f capacitor.config.ts
+          rm -rf android
           echo '{"appId":"com.malachi.rugbyleague","appName":"Malachi Rugby League","webDir":"dist"}' > capacitor.config.json
           cat capacitor.config.json
           npx cap add android
