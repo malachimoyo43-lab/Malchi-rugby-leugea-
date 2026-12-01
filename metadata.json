@@ -1,0 +1,6 @@
+{
+  "name": "Malachi Rugby League",
+  "description": "2D SuperSport-style broadcast Rugby League game created by Malachi Moyo from Zimbabwe.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
