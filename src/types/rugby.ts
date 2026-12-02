@@ -23,11 +23,26 @@ export interface PlayerAttributes {
 }
 
 export type HairStyle = 'buzz' | 'fade' | 'afro' | 'dreads' | 'cornrows' | 'headband';
+export type FacialHairStyle = 'clean' | 'stubble' | 'beard';
+export type BadgeEmblem =
+  | 'tiger'
+  | 'dragon'
+  | 'bulldog'
+  | 'crown'
+  | 'ram'
+  | 'falcon'
+  | 'lion'
+  | 'panther'
+  | 'spartan'
+  | 'eagle'
+  | 'shield'
+  | 'star';
 
 export interface PlayerAppearance {
   skinTone: string;
   hairColor: string;
   hairStyle: HairStyle;
+  facialHair?: FacialHairStyle;
   heightScale: number;
   bulkScale: number;
   bootColor: string;
@@ -61,7 +76,48 @@ export interface TeamKit {
   pattern: 'hoops' | 'sash' | 'solid' | 'stripes';
 }
 
+export type OverallStrategy =
+  | 'balanced'
+  | 'territorial'
+  | 'expansive'
+  | 'forward_dominance'
+  | 'counter_attack';
+
+export type AttackFormation =
+  | '1-3-3-1'
+  | '2-4-2'
+  | 'wide_attack'
+  | 'forward_heavy';
+
+export type DefensiveSystem =
+  | 'drift'
+  | 'blitz'
+  | 'umbrella'
+  | 'goal_line'
+  | 'short_side';
+
+export type PlayingTempo = 'controlled' | 'balanced' | 'fast_offload';
+
+export type KickingStrategy =
+  | 'minimal'
+  | 'box_exit'
+  | 'balanced'
+  | 'contestable_chase'
+  | 'territorial_pin';
+
+export type PassDistanceMode = 'short' | 'long';
+
+export type ScrumPlayId = 'flash_10' | '8_pick' | '9_snipe';
+
+export type LineoutComboId = 'off_top' | 'maul_drive' | 'wide_spin';
+
 export interface TeamTactics {
+  overallStrategy: OverallStrategy;
+  attackFormation: AttackFormation;
+  defensiveSystem: DefensiveSystem;
+  playingTempo: PlayingTempo;
+  kickingStrategy: KickingStrategy;
+  // Derived legacy fields kept synchronized for full compatibility
   attackWidth: 'narrow' | 'balanced' | 'wide';
   defenseLineSpeed: 'drift' | 'balanced' | 'blitz';
   kickingFrequency: 'low' | 'balanced' | 'high';
@@ -78,12 +134,27 @@ export interface TeamData {
   homeKit: TeamKit;
   awayKit: TeamKit;
   flagColors: [string, string, string];
+  badgeEmblem?: BadgeEmblem;
+  isCustom?: boolean;
   stadiumName: string;
   players: PlayerProfile[]; // 15 starters + up to 8 bench
   tactics: TeamTactics;
 }
 
-export type SetPlayId = 'standard' | 'crash_ball' | 'miss_loop' | 'wide_spin' | 'chip_chase';
+export type SetPlayId =
+  | 'standard'
+  | 'crash_ball'
+  | 'switch_pass'
+  | 'dummy_runner'
+  | 'miss_loop'
+  | 'miss_pass'
+  | 'inside_pass'
+  | 'overlap_attack'
+  | 'pick_and_go'
+  | 'wide_spin'
+  | 'grubber_play'
+  | 'chip_chase'
+  | 'cross_field_kick';
 
 export type MatchPhase =
   | 'PRE_MATCH'
@@ -103,15 +174,31 @@ export type MatchPhase =
 
 export type WeatherCondition = 'clear' | 'overcast' | 'rain';
 export type TimeOfDay = 'day' | 'dusk' | 'night';
-export type CameraMode = 'broadcast' | 'follow' | 'tactical' | 'closeup';
-export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
+export type CameraMode =
+  | 'broadcast'
+  | 'end_on'
+  | 'follow'
+  | 'touchline'
+  | 'wide_tv'
+  | 'tactical'
+  | 'closeup';
+export type GraphicsQuality = 'high';
 export type ResolutionPreset = '1080p' | '1440p';
 export type ControlScheme = 'beginner' | 'advanced';
+export type KickHeightMode = 'high' | 'low';
+export type KickoffZoneId =
+  | 'deep_left'
+  | 'short_left'
+  | 'deep_center'
+  | 'short_right'
+  | 'deep_right';
+export type TouchKickSide = 'left' | 'right';
+export type TouchKickDepth = 'safe' | 'corner';
 
 export interface GameSettings {
   resolution: ResolutionPreset;
   quality: GraphicsQuality;
-  targetFps: 60 | 30;
+  targetFps: 60;
   dynamicResolution: boolean;
   shadows: boolean;
   crowdQuality: 'low' | 'high';
@@ -209,6 +296,15 @@ export interface MatchHudSnapshot {
   } | null;
   playerOfTheMatch: string;
   activeSetPlay: SetPlayId;
+  passDistanceMode: PassDistanceMode;
+  homeTactics: TeamTactics;
+  scrumPlay: ScrumPlayId;
+  lineoutCombo: LineoutComboId;
+  kickHeightMode: KickHeightMode;
+  kickoffReady: boolean;
+  kickoffZone: KickoffZoneId;
+  awaitingTouchTarget: boolean;
+  touchTargetMode: 'penalty' | 'open_play';
 }
 
 export type CareerStageId =
@@ -220,6 +316,8 @@ export type CareerStageId =
 
 export interface CareerProfile {
   playerName: string;
+  age: number;
+  schoolTeamId: string;
   positionNumber: RugbyPositionNumber;
   appearance: PlayerAppearance;
   stage: CareerStageId;
@@ -235,6 +333,7 @@ export interface CareerProfile {
   activeSponsorId: string;
   attributes: PlayerAttributes;
   completedMilestones: string[];
+  storyFeed: string[];
 }
 
 export interface TournamentStanding {
@@ -257,6 +356,8 @@ export interface TournamentFixture {
   homeScore?: number;
   awayScore?: number;
   played: boolean;
+  stage?: 'regular' | 'semi' | 'final';
+  isDerby?: boolean;
 }
 
 export interface TournamentState {
@@ -266,6 +367,7 @@ export interface TournamentState {
   standings: TournamentStanding[];
   fixtures: TournamentFixture[];
   championId?: string;
+  playoffStage?: 'regular' | 'semis' | 'final';
 }
 
 export interface SaveState {
@@ -276,7 +378,9 @@ export interface SaveState {
   equippedKitStyle: string;
   equippedBootColor: string;
   career: CareerProfile;
+  customSchool?: TeamData | null;
   tournaments: Record<string, TournamentState>;
+  teamTacticsOverrides?: Record<string, TeamTactics>;
   lifetimeStats: {
     matchesPlayed: number;
     wins: number;

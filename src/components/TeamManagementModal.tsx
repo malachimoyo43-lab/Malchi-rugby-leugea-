@@ -7,6 +7,7 @@ import {
   TeamData,
   TeamTactics,
 } from '../types/rugby';
+import { TacticsPanel } from './TacticsPanel';
 
 interface TeamManagementModalProps {
   teams: TeamData[];
@@ -76,10 +77,6 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
         6
     );
     updatePlayer({ attributes: nextAttrs, overall: nextOvr });
-  };
-
-  const updateTactics = (patch: Partial<TeamTactics>) => {
-    onUpdateTeam({ ...team, tactics: { ...team.tactics, ...patch } });
   };
 
   return (
@@ -298,72 +295,20 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
         </div>
 
         {/* Team Tactics */}
-        <div className="p-4 rounded-md bg-[#0c1711] border border-white/10 space-y-4">
+        <div className="p-4 rounded-md bg-[#0c1711] border border-white/10 space-y-3">
           <h3 className="font-display text-lg font-bold text-white">Team Tactics</h3>
-          <div className="space-y-4 text-xs">
-            <div>
-              <label className="block text-stone-400 mb-1.5">Attacking Formation Width</label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['narrow', 'balanced', 'wide'] as const).map((w) => (
-                  <button
-                    key={w}
-                    onClick={() => updateTactics({ attackWidth: w })}
-                    className={`py-2 rounded font-bold capitalize border ${
-                      team.tactics.attackWidth === w
-                        ? 'bg-emerald-700 border-amber-400 text-white'
-                        : 'bg-[#07100b] border-white/10 text-stone-300'
-                    }`}
-                  >
-                    {w}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-stone-400 mb-1.5">Defensive Line Speed</label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['drift', 'balanced', 'blitz'] as const).map((d) => (
-                  <button
-                    key={d}
-                    onClick={() => updateTactics({ defenseLineSpeed: d })}
-                    className={`py-2 rounded font-bold capitalize border ${
-                      team.tactics.defenseLineSpeed === d
-                        ? 'bg-emerald-700 border-amber-400 text-white'
-                        : 'bg-[#07100b] border-white/10 text-stone-300'
-                    }`}
-                  >
-                    {d}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-stone-400 mb-1.5">Tactical Kicking Frequency</label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['low', 'balanced', 'high'] as const).map((k) => (
-                  <button
-                    key={k}
-                    onClick={() => updateTactics({ kickingFrequency: k })}
-                    className={`py-2 rounded font-bold capitalize border ${
-                      team.tactics.kickingFrequency === k
-                        ? 'bg-emerald-700 border-amber-400 text-white'
-                        : 'bg-[#07100b] border-white/10 text-stone-300'
-                    }`}
-                  >
-                    {k}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="p-3 rounded bg-[#07100b] border border-white/10 text-stone-300 leading-relaxed">
-              <div className="font-bold text-amber-400 mb-1">Home Stadium</div>
-              <div>{team.stadiumName}</div>
-              <div className="mt-2 text-stone-400">
-                Kit Pattern: <span className="capitalize text-white">{team.homeKit.pattern}</span>
-              </div>
+          <TacticsPanel
+            tactics={team.tactics}
+            onChange={(nextTactics: TeamTactics) =>
+              onUpdateTeam({ ...team, tactics: nextTactics })
+            }
+            compact
+          />
+          <div className="p-3 rounded bg-[#07100b] border border-white/10 text-xs text-stone-300 leading-relaxed">
+            <div className="font-bold text-amber-400 mb-1">Home Stadium</div>
+            <div>{team.stadiumName}</div>
+            <div className="mt-1 text-stone-400">
+              Kit Pattern: <span className="capitalize text-white">{team.homeKit.pattern}</span>
             </div>
           </div>
         </div>

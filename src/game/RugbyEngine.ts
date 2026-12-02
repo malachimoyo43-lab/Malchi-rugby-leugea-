@@ -1,15 +1,25 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  AttackFormation,
   CameraMode,
+  DefensiveSystem,
   GameSettings,
+  KickHeightMode,
+  KickoffZoneId,
+  LineoutComboId,
   MatchHudSnapshot,
   MatchPhase,
   MatchStats,
+  PassDistanceMode,
   PlayerProfile,
+  ScrumPlayId,
   SetPlayId,
   TeamData,
   TeamKit,
+  TeamTactics,
+  TouchKickDepth,
+  TouchKickSide,
   TrainingDrillType,
 } from '../types/rugby';
 import { AudioEngine } from './AudioEngine';
@@ -20,7 +30,8 @@ import {
   PlayerAnimPose,
 } from './PlayerMesh';
 import { buildRugbyStadium, StadiumResources } from './StadiumBuilder';
-import { createRugbyBallTexture } from './Textures';
+import { createRugbyBallTexture, updateJumboScreenCanvas } from './Textures';
+import { deriveTeamTactics, isDerbyMatch } from '../data/teams';
 
 export interface SimPlayer {
   id: string;
@@ -66,8 +77,6 @@ const _v3 = new THREE.Vector3();
 const _upAxis = new THREE.Vector3(0, 1, 0);
 const _camForward = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
-const _crowdMat = new THREE.Matrix4();
-const _crowdPos = new THREE.Vector3();
 
 function dampAngle(current: number, target: number, lambda: number, dt: number): { angle: number; delta: number } {
   let diff = target - current;
@@ -186,6 +195,15 @@ export class RugbyEngine {
   private passSourceZ = 0;
   private isPassInFlight = false;
   private isKickInFlight = false;
+  private kickoffInFlight = false;
+  private kickHeightMode: KickHeightMode = 'high';
+  private kickoffReady = false;
+  private kickoffZone: KickoffZoneId = 'deep_center';
+  private kickoffLaunched = false;
+  private awaitingTouchTarget = false;
+  private touchTargetMode: 'penalty' | 'open_play' = 'penalty';
+  private penaltyTouchFlight = false;
+  private penaltyTouchTeam: 'home' | 'away' = 'home';
   private kickIsGoalAttempt = false;
   private kickGoalType: 'conversion' | 'penalty' | 'drop' = 'conversion';
   private kickShooterTeam: 'home' | 'away' = 'home';
@@ -209,6 +227,11 @@ export class RugbyEngine {
   private ruckControl = 0; // -1 away .. +1 home
   private ruckWinner: 'home' | 'away' = 'home';
   private ruckPenaltyChecked = false;
+  private ruckCarrier: SimPlayer | null = null;
+  private tacklerActive: SimPlayer | null = null;
+  private rollAwayPlayer: SimPlayer | null = null;
+  private rollAwayTimer = 0;
+  private ruckHomeContestedTimer = 0;
   private maulTimer = 0;
 
   private scrumOrigin = new THREE.Vector3();
@@ -249,11 +272,44 @@ export class RugbyEngine {
   private bannerEvent: MatchHudSnapshot['bannerEvent'] = null;
   private bannerTimer = 0;
   private crowdExcitement = 0;
+  private tackleExcitement = 0;
+  private introSweepTimer = 0;
+  private jumboSyncTimer = 0;
   private confettiTimer = 0;
 
   private stats: MatchStats = createInitialStats();
   private activeSetPlay: SetPlayId = 'standard';
   private setPlayTimer = 0;
+  private passDistanceMode: PassDistanceMode = 'short';
+  private scrumPlay: ScrumPlayId = 'flash_10';
+  private lineoutCombo: LineoutComboId = 'off_top';
+  private intelTimer = 0;
+  private homeIntel: {
+    zone: 'own_22' | 'own_half' | 'opp_half' | 'red_zone';
+    urgency: number;
+    wideGapSide: -1 | 1;
+    effectiveDefSystem: DefensiveSystem;
+    effectiveFormation: AttackFormation;
+  } = {
+    zone: 'own_half',
+    urgency: 0,
+    wideGapSide: 1,
+    effectiveDefSystem: 'drift',
+    effectiveFormation: '1-3-3-1',
+  };
+  private awayIntel: {
+    zone: 'own_22' | 'own_half' | 'opp_half' | 'red_zone';
+    urgency: number;
+    wideGapSide: -1 | 1;
+    effectiveDefSystem: DefensiveSystem;
+    effectiveFormation: AttackFormation;
+  } = {
+    zone: 'own_half',
+    urgency: 0,
+    wideGapSide: -1,
+    effectiveDefSystem: 'blitz',
+    effectiveFormation: 'forward_heavy',
+  };
   private cameraMode: CameraMode = 'broadcast';
   private camPosCurrent = new THREE.Vector3(23, 12, 2.5);
   private camTargetCurrent = new THREE.Vector3(0, 1, 0);
@@ -350,9 +406,9 @@ export class RugbyEngine {
     this.camera.position.copy(this.camPosCurrent);
     this.camera.lookAt(this.camTargetCurrent);
 
-    // Rugby ball (authentic Size 5 prolate spheroid with 4-panel leather & lace texture)
-    const ballGeo = new THREE.SphereGeometry(0.145, 18, 14);
-    ballGeo.scale(0.86, 0.86, 1.44);
+    // Rugby ball (larger traditional leather prolate spheroid with crisp white laces)
+    const ballGeo = new THREE.SphereGeometry(0.165, 20, 16);
+    ballGeo.scale(0.86, 0.86, 1.48);
     this.ballTexture = createRugbyBallTexture(this.renderer.capabilities.getMaxAnisotropy());
     const ballMat = new THREE.MeshStandardMaterial({
       map: this.ballTexture,
@@ -363,7 +419,7 @@ export class RugbyEngine {
     this.ballMesh.castShadow = true;
     this.scene.add(this.ballMesh);
 
-    const ballShadowGeo = new THREE.CircleGeometry(0.22, 12);
+    const ballShadowGeo = new THREE.CircleGeometry(0.26, 14);
     const ballShadowMat = new THREE.MeshBasicMaterial({
       color: 0x050a07,
       transparent: true,
@@ -439,8 +495,7 @@ export class RugbyEngine {
       : Math.max(0.85, Math.min(window.devicePixelRatio || 1, maxDpr) * scale);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
-    this.renderer.shadowMap.enabled =
-      !this.isSoftwareGl && this.settings.shadows && this.settings.quality !== 'low';
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadows;
   }
 
   private rebuildStadiumOnly(): void {
@@ -454,6 +509,13 @@ export class RugbyEngine {
       weather: this.settings.weather,
       shadows: !this.isSoftwareGl && this.settings.shadows,
     });
+    updateJumboScreenCanvas(
+      this.stadium.jumboScreen,
+      this.stats.homeScore,
+      this.stats.awayScore,
+      this.clockSeconds,
+      this.half
+    );
   }
 
   private clearPlayers(): void {
@@ -500,7 +562,7 @@ export class RugbyEngine {
         const prof = team.players[i];
         const rig = buildArticulatedPlayer(prof, kit, maxAniso, false);
         this.scene.add(rig.root);
-        const offset = this.getFormationOffset(prof.positionNumber);
+        const offset = this.getFormationOffset(prof.positionNumber, team.tactics.attackFormation);
         const sim: SimPlayer = {
           id: `${side}_${prof.id}`,
           teamSide: side,
@@ -560,23 +622,84 @@ export class RugbyEngine {
     this.resetKickoffPositions('home');
   }
 
-  private getFormationOffset(posNum: number): THREE.Vector2 {
+  private getFormationOffset(posNum: number, formation: AttackFormation = '1-3-3-1'): THREE.Vector2 {
+    if (formation === '2-4-2') {
+      switch (posNum) {
+        case 1: return new THREE.Vector2(-15.0, 4.2);  // Left edge pod
+        case 6: return new THREE.Vector2(-16.5, 5.2);  // Left edge pod link
+        case 2: return new THREE.Vector2(-4.2, 2.2);   // Core 4-pod
+        case 4: return new THREE.Vector2(-1.5, 3.0);   // Core 4-pod
+        case 5: return new THREE.Vector2(1.5, 3.0);    // Core 4-pod
+        case 8: return new THREE.Vector2(4.2, 2.6);    // Core 4-pod
+        case 3: return new THREE.Vector2(15.0, 4.2);   // Right edge pod
+        case 7: return new THREE.Vector2(16.5, 5.2);   // Right edge pod link
+        case 9: return new THREE.Vector2(0, 2.8);
+        case 10: return new THREE.Vector2(7.8, 5.8);
+        case 11: return new THREE.Vector2(-29.0, 8.8);
+        case 12: return new THREE.Vector2(13.8, 7.2);
+        case 13: return new THREE.Vector2(21.0, 8.8);
+        case 14: return new THREE.Vector2(29.0, 8.8);
+        case 15: return new THREE.Vector2(0, 17.5);
+        default: return new THREE.Vector2(0, 8.0);
+      }
+    }
+    if (formation === 'wide_attack') {
+      switch (posNum) {
+        case 1: return new THREE.Vector2(-4.8, 2.4);
+        case 2: return new THREE.Vector2(0, 2.1);
+        case 3: return new THREE.Vector2(4.8, 2.4);
+        case 4: return new THREE.Vector2(-9.5, 3.8);
+        case 5: return new THREE.Vector2(9.5, 3.8);
+        case 6: return new THREE.Vector2(-18.5, 5.2);
+        case 7: return new THREE.Vector2(18.5, 5.2);
+        case 8: return new THREE.Vector2(0, 4.8);
+        case 9: return new THREE.Vector2(0, 2.8);
+        case 10: return new THREE.Vector2(8.5, 5.6);
+        case 11: return new THREE.Vector2(-31.0, 7.8);
+        case 12: return new THREE.Vector2(15.2, 6.8);
+        case 13: return new THREE.Vector2(23.2, 8.0);
+        case 14: return new THREE.Vector2(31.0, 7.8);
+        case 15: return new THREE.Vector2(0, 15.5);
+        default: return new THREE.Vector2(0, 8.0);
+      }
+    }
+    if (formation === 'forward_heavy') {
+      switch (posNum) {
+        case 1: return new THREE.Vector2(-3.6, 1.9);
+        case 2: return new THREE.Vector2(0, 1.8);
+        case 3: return new THREE.Vector2(3.6, 1.9);
+        case 4: return new THREE.Vector2(-2.2, 3.0);
+        case 5: return new THREE.Vector2(2.2, 3.0);
+        case 6: return new THREE.Vector2(-6.2, 3.6);
+        case 7: return new THREE.Vector2(6.2, 3.6);
+        case 8: return new THREE.Vector2(0, 4.0);
+        case 9: return new THREE.Vector2(0, 2.6);
+        case 10: return new THREE.Vector2(6.0, 5.5);
+        case 11: return new THREE.Vector2(-24.5, 9.2);
+        case 12: return new THREE.Vector2(11.0, 6.8);
+        case 13: return new THREE.Vector2(17.5, 8.2);
+        case 14: return new THREE.Vector2(24.5, 9.2);
+        case 15: return new THREE.Vector2(0, 18.0);
+        default: return new THREE.Vector2(0, 8.0);
+      }
+    }
+    // 1-3-3-1 Default International Pod Shape (Left Edge #1,#6; Tight 3 #2,#4,#3; Mid 3 #5,#7,#8; Plus #15 link)
     switch (posNum) {
-      case 1: return new THREE.Vector2(-7.5, 2.2);   // Loosehead Prop - tight pod left
-      case 2: return new THREE.Vector2(0, 2.0);      // Hooker - tight pod center
-      case 3: return new THREE.Vector2(7.5, 2.2);    // Tighthead Prop - tight pod right
-      case 4: return new THREE.Vector2(-4.2, 4.2);   // Lock - second pod left
-      case 5: return new THREE.Vector2(4.2, 4.2);    // Lock - second pod right
-      case 6: return new THREE.Vector2(-14.0, 5.5);  // Blindside Flanker
-      case 7: return new THREE.Vector2(14.0, 5.5);   // Openside Flanker (breakdown hunter)
-      case 8: return new THREE.Vector2(0, 7.5);      // Number 8 - carrier pod
-      case 9: return new THREE.Vector2(0, 3.2);      // Scrum-half - immediately behind ball/ruck
-      case 10: return new THREE.Vector2(7.0, 6.2);   // Fly-half - first receiver
-      case 11: return new THREE.Vector2(-28.0, 9.5); // Left Wing - touchline width
-      case 12: return new THREE.Vector2(13.5, 7.8);  // Inside Centre
-      case 13: return new THREE.Vector2(20.5, 9.5);  // Outside Centre
-      case 14: return new THREE.Vector2(28.0, 9.5);  // Right Wing - touchline width
-      case 15: return new THREE.Vector2(0, 18.0);    // Fullback - deep sweeper / counter
+      case 1: return new THREE.Vector2(-14.5, 4.0);
+      case 2: return new THREE.Vector2(-3.2, 2.2);
+      case 3: return new THREE.Vector2(3.2, 2.2);
+      case 4: return new THREE.Vector2(0, 3.2);
+      case 5: return new THREE.Vector2(8.8, 3.8);
+      case 6: return new THREE.Vector2(-16.0, 5.0);
+      case 7: return new THREE.Vector2(12.2, 4.4);
+      case 8: return new THREE.Vector2(14.5, 5.2);
+      case 9: return new THREE.Vector2(0, 2.9);
+      case 10: return new THREE.Vector2(7.0, 6.0);
+      case 11: return new THREE.Vector2(-28.5, 9.2);
+      case 12: return new THREE.Vector2(13.5, 7.6);
+      case 13: return new THREE.Vector2(20.5, 9.2);
+      case 14: return new THREE.Vector2(28.5, 9.2);
+      case 15: return new THREE.Vector2(0, 17.5);
       default: return new THREE.Vector2(0, 8.0);
     }
   }
@@ -591,14 +714,63 @@ export class RugbyEngine {
     this.half = 1;
     this.clockSeconds = 0;
     this.phaseCount = 1;
+    this.passDistanceMode = 'short';
+    this.scrumPlay = 'flash_10';
+    this.lineoutCombo = 'off_top';
+    this.intelTimer = 0;
+    this.homeIntel = {
+      zone: 'own_half',
+      urgency: 0,
+      wideGapSide: 1,
+      effectiveDefSystem: homeTeam.tactics.defensiveSystem,
+      effectiveFormation: homeTeam.tactics.attackFormation,
+    };
+    this.awayIntel = {
+      zone: 'own_half',
+      urgency: 0,
+      wideGapSide: -1,
+      effectiveDefSystem: awayTeam.tactics.defensiveSystem,
+      effectiveFormation: awayTeam.tactics.attackFormation,
+    };
     this.windSpeed = 1.5 + Math.random() * 4.5;
     this.windDirDeg = Math.round(Math.random() * 360);
     this.rebuildWorld();
     this.audio.startStadiumAmbience();
     this.audio.playWhistle('long');
     this.audio.playCrowdCheer('roar');
-    this.triggerBanner(`${homeTeam.shortName} vs ${awayTeam.shortName}`, '1st Half Kickoff · 15-a-side Rugby Union', 'neutral');
-    this.commentaryText = `Whistle blows! ${homeTeam.shortName} kick off against ${awayTeam.shortName} in front of a roaring crowd.`;
+
+    const derby = isDerbyMatch(homeTeam.id, awayTeam.id);
+    if (derby.isDerby) {
+      this.crowdExcitement = 1.0;
+      if (this.stadium?.confettiPoints && this.stadium.confettiVelocities) {
+        const posAttr = this.stadium.confettiPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const vels = this.stadium.confettiVelocities;
+        for (let i = 0; i < posAttr.count; i++) {
+          const ix = i * 3;
+          posAttr.setXYZ(i, (Math.random() - 0.5) * 32, 3 + Math.random() * 4, (Math.random() - 0.5) * 32);
+          vels[ix] = (Math.random() - 0.5) * 10;
+          vels[ix + 1] = 4 + Math.random() * 8;
+          vels[ix + 2] = (Math.random() - 0.5) * 10;
+        }
+        posAttr.needsUpdate = true;
+        this.stadium.confettiPoints.visible = true;
+        this.confettiTimer = 2.8;
+      }
+      this.triggerBanner(
+        derby.isSuperDerby ? 'SUPER SCHOOLS DERBY' : 'SCHOOLS RIVALRY DERBY',
+        `${homeTeam.shortName} vs ${awayTeam.shortName} · Packed Stands!`,
+        'neutral'
+      );
+      this.commentaryText = derby.isSuperDerby
+        ? `ELECTRIC ATMOSPHERE AT ${homeTeam.stadiumName.toUpperCase()}! ${homeTeam.shortName} vs ${awayTeam.shortName} — Zimbabwe's biggest schoolboy rugby derby is UNDERWAY!`
+        : `ROARING DERBY CROWD! ${homeTeam.shortName} face fierce school rivals ${awayTeam.shortName}!`;
+    } else {
+      this.triggerBanner(`${homeTeam.shortName} vs ${awayTeam.shortName}`, '1st Half Kickoff · 15-a-side Rugby Union', 'neutral');
+      this.commentaryText = `Whistle blows! ${homeTeam.shortName} kick off against ${awayTeam.shortName} in front of a roaring crowd.`;
+    }
+
+    this.introSweepTimer = 2.6;
+    this.jumboSyncTimer = 0;
     this.startKickoff('home');
     this.emitHud();
   }
@@ -658,7 +830,15 @@ export class RugbyEngine {
   }
 
   public cycleCameraMode(): void {
-    const order: CameraMode[] = ['broadcast', 'follow', 'tactical', 'closeup'];
+    const order: CameraMode[] = [
+      'broadcast',
+      'end_on',
+      'follow',
+      'touchline',
+      'wide_tv',
+      'tactical',
+      'closeup',
+    ];
     const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
     this.setCameraMode(next);
   }
@@ -742,13 +922,137 @@ export class RugbyEngine {
   }
 
   public triggerKick(type: 'punt' | 'grubber' | 'drop' | 'touch'): void {
+    if (this.phase === 'KICKOFF' && this.kickoffReady) {
+      this.launchSelectedKickoff();
+      return;
+    }
+    if (type === 'touch') {
+      if (
+        this.phase === 'OPEN_PLAY' &&
+        this.ballOwner?.teamSide === 'home' &&
+        !this.isTitleBackdrop
+      ) {
+        this.awaitingTouchTarget = !this.awaitingTouchTarget;
+        this.touchTargetMode = 'open_play';
+        this.emitHud();
+        return;
+      }
+      this.input.justKickTouch = true;
+      return;
+    }
     if (type === 'punt') this.input.justKickPunt = true;
     else if (type === 'grubber') this.input.justKickGrubber = true;
-    else if (type === 'touch') this.input.justKickTouch = true;
     else this.input.justDropGoal = true;
   }
 
+  public setKickoffZone(zone: KickoffZoneId): void {
+    this.kickoffZone = zone;
+    const labels: Record<KickoffZoneId, string> = {
+      deep_left: 'Deep Left Corner (22m)',
+      short_left: '10m Contest Left',
+      deep_center: 'Deep Center Field',
+      short_right: '10m Contest Right',
+      deep_right: 'Deep Right Corner (22m)',
+    };
+    this.commentaryText = `Kickoff aim set: ${labels[zone]}.`;
+    this.audio.playUiClick('tap');
+    this.emitHud();
+  }
+
+  public launchSelectedKickoff(): void {
+    if (this.phase !== 'KICKOFF' || !this.kickoffReady) return;
+    this.kickoffReady = false;
+    this.kickoffLaunched = true;
+    this.introSweepTimer = 0;
+    this.phaseTimer = 0.65;
+    this.audio.playUiClick('confirm');
+    this.emitHud();
+  }
+
+  public selectTouchTarget(side: TouchKickSide, depth: TouchKickDepth): void {
+    const startPos =
+      this.phase === 'PENALTY_CHOICE'
+        ? this.penaltyOrigin
+        : this.ballOwner?.pos ?? this.ballPos;
+    const kicker =
+      this.getTeamPlayers('home').find((p) => p.profile.positionNumber === 10) ??
+      this.ballOwner ??
+      this.getTeamPlayers('home')[0];
+    if (!kicker) return;
+
+    const wasPenalty = this.phase === 'PENALTY_CHOICE';
+    this.awaitingTouchTarget = false;
+    this.input.penaltyChoice = null;
+    this.phase = 'OPEN_PLAY';
+    this.ballOwner = null;
+    this.isPassInFlight = false;
+    this.isKickInFlight = true;
+    this.kickoffInFlight = false;
+    this.kickIsGoalAttempt = false;
+    this.passGraceTimer = 0.45;
+    this.passSourcePlayer = kicker;
+    this.passSourceTeam = 'home';
+    this.lastTouchedTeam = 'home';
+    this.penaltyTouchFlight = wasPenalty;
+    this.penaltyTouchTeam = 'home';
+
+    kicker.pos.set(
+      THREE.MathUtils.clamp(startPos.x, -31, 31),
+      0,
+      THREE.MathUtils.clamp(startPos.z, -46, 46)
+    );
+    kicker.pose = 'kick';
+    kicker.actionTimer = 0.45;
+    kicker.actionDuration = 0.45;
+
+    const targetX = side === 'left' ? -37.2 : 37.2;
+    const minGainZ = THREE.MathUtils.clamp(kicker.pos.z - (depth === 'corner' ? 30 : 18), -44.2, 34);
+    const targetZ =
+      depth === 'corner'
+        ? Math.min(-36.5, minGainZ)
+        : THREE.MathUtils.clamp(kicker.pos.z - 20, -42, 34);
+
+    const isLow = this.kickHeightMode === 'low';
+    const flightTime = isLow ? 1.15 : 1.75;
+    this.ballPos.set(kicker.pos.x, 0.55, kicker.pos.z);
+    this.ballVel.set(
+      (targetX - kicker.pos.x) / flightTime,
+      0.5 * 9.81 * flightTime + (isLow ? 1.2 : 3.2),
+      (targetZ - kicker.pos.z) / flightTime
+    );
+    kicker.facing = Math.atan2(this.ballVel.x, this.ballVel.z);
+    this.stats.homeKicks++;
+    this.audio.playKick(0.92);
+    this.commentaryText = `${kicker.profile.name} (#${kicker.profile.positionNumber}) booms a ${isLow ? 'low' : 'high'} spiral kick toward the ${side} ${depth === 'corner' ? '5m attacking corner' : 'touchline'}!`;
+    this.emitHud();
+  }
+
+  public cancelTouchTarget(): void {
+    this.awaitingTouchTarget = false;
+    this.emitHud();
+  }
+
+  public toggleKickHeightMode(): KickHeightMode {
+    this.kickHeightMode = this.kickHeightMode === 'high' ? 'low' : 'high';
+    this.audio.playUiClick('tap');
+    this.commentaryText =
+      this.kickHeightMode === 'high'
+        ? 'Kick height set to HIGH — deep hanging kick for aerial contests.'
+        : 'Kick height set to LOW — flat driving torpedo trajectory.';
+    this.emitHud();
+    return this.kickHeightMode;
+  }
+
+  public setKickHeightMode(mode: KickHeightMode): void {
+    this.kickHeightMode = mode;
+    this.emitHud();
+  }
+
   public triggerAction(): void {
+    if (this.phase === 'KICKOFF' && this.kickoffReady) {
+      this.launchSelectedKickoff();
+      return;
+    }
     this.input.justAction = true;
   }
 
@@ -769,18 +1073,95 @@ export class RugbyEngine {
   }
 
   public choosePenaltyOption(choice: 'posts' | 'touch' | 'tap'): void {
+    if (choice === 'touch' && this.penaltyTeam === 'home' && !this.isTitleBackdrop) {
+      this.awaitingTouchTarget = true;
+      this.touchTargetMode = 'penalty';
+      this.phaseTimer = Math.max(this.phaseTimer, 10.0);
+      this.commentaryText = 'Choose which side and distance to kick the penalty into touch!';
+      this.emitHud();
+      return;
+    }
+    this.awaitingTouchTarget = false;
     this.input.penaltyChoice = choice;
+  }
+
+  public togglePassDistanceMode(): PassDistanceMode {
+    this.passDistanceMode = this.passDistanceMode === 'short' ? 'long' : 'short';
+    this.audio.playUiClick('tap');
+    this.commentaryText =
+      this.passDistanceMode === 'long'
+        ? 'Pass mode set to LONG — flat skip passes to wide centres and wingers.'
+        : 'Pass mode set to SHORT — crisp inside pops to forward pods and trailing support.';
+    this.emitHud();
+    return this.passDistanceMode;
+  }
+
+  public setPassDistanceMode(mode: PassDistanceMode): void {
+    this.passDistanceMode = mode;
+    this.emitHud();
+  }
+
+  public updateTeamTactics(side: 'home' | 'away', tactics: TeamTactics): void {
+    const normalized = deriveTeamTactics(tactics);
+    if (side === 'home') {
+      this.homeTeam = { ...this.homeTeam, tactics: normalized };
+      this.homeIntel.effectiveDefSystem = normalized.defensiveSystem;
+      this.homeIntel.effectiveFormation = normalized.attackFormation;
+    } else {
+      this.awayTeam = { ...this.awayTeam, tactics: normalized };
+      this.awayIntel.effectiveDefSystem = normalized.defensiveSystem;
+      this.awayIntel.effectiveFormation = normalized.attackFormation;
+    }
+    for (const p of this.players) {
+      if (p.teamSide === side) {
+        p.homeFormationOffset.copy(
+          this.getFormationOffset(p.profile.positionNumber, normalized.attackFormation)
+        );
+      }
+    }
+    this.commentaryText = `${side === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} shift tactics: ${normalized.attackFormation.toUpperCase()} attack · ${normalized.defensiveSystem.replace('_', '-').toUpperCase()} defence.`;
+    this.emitHud();
+  }
+
+  public setScrumPlay(play: ScrumPlayId): void {
+    this.scrumPlay = play;
+    const names: Record<ScrumPlayId, string> = {
+      flash_10: 'Flash Ball to #10 Fly-half',
+      '8_pick': '#8 Base Pick & Drive',
+      '9_snipe': '#9 Blindside Snipe',
+    };
+    this.commentaryText = `Scrum Option: ${names[play]}`;
+    this.emitHud();
+  }
+
+  public setLineoutCombo(combo: LineoutComboId): void {
+    this.lineoutCombo = combo;
+    const names: Record<LineoutComboId, string> = {
+      off_top: 'Off-the-Top Clean Delivery',
+      maul_drive: 'Catch & Drive Rolling Maul',
+      wide_spin: 'Instant Wide Backline Spin',
+    };
+    this.commentaryText = `Lineout Play: ${names[combo]}`;
+    this.emitHud();
   }
 
   public setSetPlay(play: SetPlayId): void {
     this.activeSetPlay = play;
-    this.setPlayTimer = play === 'standard' ? 0 : 6.0;
+    this.setPlayTimer = play === 'standard' ? 0 : 7.0;
     const labels: Record<SetPlayId, string> = {
-      standard: 'Standard Pod Structure',
+      standard: 'Standard Formation Shape',
       crash_ball: 'Crash Ball (Pod Hard Line)',
+      switch_pass: 'Scissor Switch Pass',
+      dummy_runner: 'Dummy Runner Decoy',
       miss_loop: 'Miss-10 Loop Switch',
+      miss_pass: 'Skip / Miss Pass Wide',
+      inside_pass: 'Inside Hip Cutback',
+      overlap_attack: 'Fullback Overlap (3v2)',
+      pick_and_go: 'Tight Pick & Go',
       wide_spin: 'Wide Backline Spin',
-      chip_chase: 'Chip & Chase',
+      grubber_play: 'Grubber Behind Line',
+      chip_chase: 'Chip & Chase Over Blitz',
+      cross_field_kick: 'Cross-Field Wing Bomb',
     };
     this.commentaryText = `Tactical Call: ${labels[play]}!`;
     this.emitHud();
@@ -867,10 +1248,22 @@ export class RugbyEngine {
 
   private startKickoff(kickingSide: 'home' | 'away'): void {
     this.phase = 'KICKOFF';
-    this.phaseTimer = 0.85;
+    const interactiveHome = kickingSide === 'home' && !this.isTitleBackdrop && !this.trainingDrill;
+    this.kickoffReady = interactiveHome;
+    this.kickoffLaunched = !interactiveHome;
+    this.awaitingTouchTarget = false;
+    this.penaltyTouchFlight = false;
+    this.tacklerActive = null;
+    this.ruckCarrier = null;
+    if (!interactiveHome) {
+      const autoZones: KickoffZoneId[] = ['deep_left', 'deep_center', 'deep_right'];
+      this.kickoffZone = autoZones[Math.floor(Math.random() * autoZones.length)];
+    }
+    this.phaseTimer = interactiveHome ? 9.0 : 0.85;
     this.ballOwner = null;
     this.isPassInFlight = false;
     this.isKickInFlight = false;
+    this.kickoffInFlight = false;
     this.kickIsGoalAttempt = false;
     this.tackleGraceTimer = 0.65;
     this.possessionSide = kickingSide;
@@ -882,6 +1275,9 @@ export class RugbyEngine {
     this.controlledPlayer =
       this.getTeamPlayers('home').find((p) => p.profile.positionNumber === 8) ??
       this.getTeamPlayers('home')[0];
+    if (interactiveHome) {
+      this.commentaryText = 'Aim your kickoff target zone & High/Low trajectory, then press KICK OFF!';
+    }
     this.emitHud();
   }
 
@@ -893,7 +1289,21 @@ export class RugbyEngine {
       this.getTeamPlayers(kickingSide).find((p) => p.profile.positionNumber === 10) ??
       this.getTeamPlayers(kickingSide)[0];
 
-    const progress = THREE.MathUtils.clamp(1 - this.phaseTimer / 0.85, 0, 1);
+    if (this.kickoffReady) {
+      for (const p of this.players) {
+        if (!p.isOnField || p.redCarded || p.yellowCardTimer > 0) continue;
+        p.pose = 'idle';
+        p.animPhase += dt * 2.5;
+        animatePlayerPose(p.rig, 'idle', p.animPhase, false, 0);
+      }
+      if (this.phaseTimer <= 0) {
+        this.launchSelectedKickoff();
+      }
+      return;
+    }
+
+    const totalRun = this.kickoffLaunched && kickingSide === 'home' && !this.isTitleBackdrop ? 0.65 : 0.85;
+    const progress = THREE.MathUtils.clamp(1 - this.phaseTimer / totalRun, 0, 1);
 
     for (const p of this.players) {
       if (!p.isOnField || p.redCarded || p.yellowCardTimer > 0) continue;
@@ -921,20 +1331,43 @@ export class RugbyEngine {
   private launchKickoffBall(kickingSide: 'home' | 'away'): void {
     this.phase = 'OPEN_PLAY';
     this.phaseCount = 1;
+    this.kickoffReady = false;
     this.isKickInFlight = true;
+    this.kickoffInFlight = true;
     this.kickIsGoalAttempt = false;
+    this.penaltyTouchFlight = false;
     this.passGraceTimer = 0.45;
     const kicker =
       this.getTeamPlayers(kickingSide).find((p) => p.profile.positionNumber === 10) ?? null;
     this.passSourcePlayer = kicker;
     this.passSourceTeam = kickingSide;
     const attackDir = kickingSide === 'home' ? -1 : 1;
-    // Deep hang-time kickoff dropping cleanly around the 10m-22m receiving pods
+    const isLow = this.kickHeightMode === 'low';
+    const sideSign = kickingSide === 'home' ? 1 : -1;
+
+    const zoneTargets: Record<KickoffZoneId, { x: number; distZ: number }> = {
+      deep_left: { x: -18.5 * sideSign, distZ: 30.0 },
+      short_left: { x: -21.0 * sideSign, distZ: 13.5 },
+      deep_center: { x: 0, distZ: 31.5 },
+      short_right: { x: 21.0 * sideSign, distZ: 13.5 },
+      deep_right: { x: 18.5 * sideSign, distZ: 30.0 },
+    };
+    const tgt = zoneTargets[this.kickoffZone] ?? zoneTargets.deep_center;
+    const flightTime = isLow ? 1.55 : 2.55;
+
     this.ballPos.set(0, 0.48, 0);
-    this.ballVel.set((Math.random() - 0.5) * 6.5, 13.4, attackDir * 16.5);
+    this.ballVel.set(
+      tgt.x / flightTime,
+      0.5 * 9.81 * flightTime,
+      (attackDir * tgt.distZ) / flightTime
+    );
+
     this.lastTouchedTeam = kickingSide;
     this.audio.playKick(0.95);
     this.audio.playWhistle('short');
+    this.commentaryText = `${
+      kickingSide === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName
+    } launch a ${isLow ? 'low driving' : 'high contestable'} kickoff toward ${this.kickoffZone.replace('_', ' ')}!`;
     if (kickingSide === 'home') this.stats.homeKicks++;
     else this.stats.awayKicks++;
   }
@@ -944,12 +1377,8 @@ export class RugbyEngine {
       if (this.disposed) return;
       const now = performance.now();
       const rawDt = (now - this.lastTime) / 1000;
-      if (!this.isSoftwareGl && this.settings.targetFps === 30 && rawDt < 0.031) {
-        this.frameId = requestAnimationFrame(tick);
-        return;
-      }
       this.lastTime = now;
-      const dt = Math.min(Math.max(rawDt, 0.001), 0.05) * 1.22;
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.045);
 
       if (rawDt > 0) {
         const instFps = 1 / rawDt;
@@ -960,27 +1389,25 @@ export class RugbyEngine {
         );
       }
 
-      // Android / mobile dynamic resolution auto-scaling for stable 60 FPS
+      // Adaptive resolution scaling holds 60 FPS without reducing any High Quality visual features
       if (!this.isSoftwareGl && this.settings.dynamicResolution) {
         this.dynamicResCheckTimer += rawDt;
         if (this.dynamicResCheckTimer >= 2.2 && this.fpsSamples.length >= 16) {
           this.dynamicResCheckTimer = 0;
-          const targetFloor = this.settings.targetFps === 60 ? 50 : 25;
+          const targetFloor = 52;
           if (this.currentFps < targetFloor && this.dynamicResScale > 0.72) {
-            this.dynamicResScale = Math.max(0.72, this.dynamicResScale - 0.12);
+            this.dynamicResScale = Math.max(0.72, this.dynamicResScale - 0.08);
             this.applyResolutionAndQuality();
-          } else if (this.currentFps >= targetFloor + 7 && this.dynamicResScale < 1.0) {
-            this.dynamicResScale = Math.min(1.0, this.dynamicResScale + 0.08);
+          } else if (this.currentFps >= 58 && this.dynamicResScale < 1.0) {
+            this.dynamicResScale = Math.min(1.0, this.dynamicResScale + 0.06);
             this.applyResolutionAndQuality();
           }
         }
       }
 
-      const isUltraTrySlowMo =
-        this.settings.quality === 'ultra' &&
-        this.phase === 'TRY_CELEBRATION' &&
-        this.phaseTimer > 1.75;
-      const simDt = isUltraTrySlowMo ? dt * 0.44 : dt;
+      const isTrySlowMo =
+        this.phase === 'TRY_CELEBRATION' && this.phaseTimer > 1.95;
+      const simDt = isTrySlowMo ? dt * 0.42 : dt;
 
       this.totalElapsed += simDt;
       this.updateSimulation(simDt);
@@ -1030,23 +1457,39 @@ export class RugbyEngine {
     // Scroll LED sponsor hoardings smoothly
     this.stadium.hoardingTexture.offset.x = (this.stadium.hoardingTexture.offset.x + dt * 0.045) % 1;
 
-    // Gentle wind ripple on flags (High & Medium)
+    // Gentle wind ripple on stadium & corner flags aligned with wind direction
+    const windBias = Math.sin(THREE.MathUtils.degToRad(this.windDirDeg)) * 0.14;
     for (let i = 0; i < this.stadium.flags.length; i++) {
-      this.stadium.flags[i].rotation.y = Math.sin(this.totalElapsed * 3.1 + i) * 0.16;
+      this.stadium.flags[i].rotation.y = windBias + Math.sin(this.totalElapsed * 3.4 + i) * 0.18;
     }
 
-    // Rain particle fall
-    if (this.stadium.rainPoints) {
-      const posAttr = this.stadium.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < posAttr.count; i++) {
-        let y = posAttr.getY(i) - dt * 26;
-        if (y < 0) y = 44;
-        posAttr.setY(i, y);
+    // Crisp diagonal falling rain streaks
+    if (this.stadium.rainLines) {
+      const posAttr = this.stadium.rainLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const fallY = dt * 28;
+      const windX = dt * 2.9;
+      const windZ = dt * 1.8;
+      for (let i = 0; i < arr.length; i += 6) {
+        let y0 = arr[i + 1] - fallY;
+        let x0 = arr[i] + windX;
+        let z0 = arr[i + 2] + windZ;
+        if (y0 < -0.5) {
+          y0 += 46;
+          x0 = ((i * 37) % 114) - 57;
+          z0 = ((i * 53) % 148) - 74;
+        }
+        arr[i] = x0;
+        arr[i + 1] = y0;
+        arr[i + 2] = z0;
+        arr[i + 3] = x0 - 0.14;
+        arr[i + 4] = y0 + 1.35;
+        arr[i + 5] = z0 - 0.1;
       }
       posAttr.needsUpdate = true;
     }
 
-    // Try confetti burst (High & Ultra)
+    // Try confetti burst
     if (this.stadium.confettiPoints && this.stadium.confettiVelocities && this.confettiTimer > 0) {
       this.confettiTimer -= dt;
       const posAttr = this.stadium.confettiPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -1067,22 +1510,33 @@ export class RugbyEngine {
       }
     }
 
-    // Crowd cheering animation (static on Low mode, continuous live cheer on Medium/High/Ultra)
-    if (this.settings.quality !== 'low') {
-      if (this.crowdExcitement > 0) {
-        this.crowdExcitement = Math.max(0, this.crowdExcitement - dt * 0.42);
-      }
-      const cheerAmp = 0.08 + this.crowdExcitement * 0.34;
-      const step = this.crowdExcitement > 0.1 ? 2 : 4;
-      const count = Math.min(this.stadium.crowdCount, this.stadium.crowdBaseMatrices.length);
-      for (let i = 0; i < count; i += step) {
-        _crowdMat.copy(this.stadium.crowdBaseMatrices[i]);
-        _crowdPos.setFromMatrixPosition(_crowdMat);
-        _crowdPos.y += Math.abs(Math.sin(this.totalElapsed * (this.crowdExcitement > 0.1 ? 9.5 : 4.2) + i)) * cheerAmp;
-        _crowdMat.setPosition(_crowdPos);
-        this.stadium.crowdMesh.setMatrixAt(i, _crowdMat);
-      }
-      this.stadium.crowdMesh.instanceMatrix.needsUpdate = true;
+    // GPU-animated 4,600-spectator crowd + waving stand flags (zero CPU matrix re-uploads)
+    if (this.crowdExcitement > 0) {
+      this.crowdExcitement = Math.max(0, this.crowdExcitement - dt * 0.36);
+    }
+    if (this.tackleExcitement > 0) {
+      this.tackleExcitement = Math.max(0, this.tackleExcitement - dt * 0.72);
+    }
+    const redZoneHype = Math.abs(this.ballPos.z) > 36 ? 0.32 : 0;
+    const waveSurge = this.phase === 'TRY_CELEBRATION' ? 1.0 : redZoneHype;
+    this.stadium.crowdUniforms.uCrowdState.value.set(
+      this.totalElapsed,
+      this.crowdExcitement,
+      this.tackleExcitement,
+      waveSurge
+    );
+
+    // Sync live Jumbotron Stadium Scoreboard roughly once per second
+    this.jumboSyncTimer += dt;
+    if (this.jumboSyncTimer >= 1.0) {
+      this.jumboSyncTimer = 0;
+      updateJumboScreenCanvas(
+        this.stadium.jumboScreen,
+        this.stats.homeScore,
+        this.stats.awayScore,
+        this.clockSeconds,
+        this.half
+      );
     }
   }
 
@@ -1181,6 +1635,8 @@ export class RugbyEngine {
       }
     }
 
+    this.updateTacticalIntelligence(dt);
+
     switch (this.phase) {
       case 'KICKOFF':
         this.updateKickoff(dt);
@@ -1272,13 +1728,18 @@ export class RugbyEngine {
     const shadowScale = THREE.MathUtils.clamp(1 - this.ballPos.y * 0.04, 0.45, 1.0);
     this.ballShadow.scale.setScalar(shadowScale);
 
-    // Sync selection rings
+    // Sync selection rings and floating overhead carrier marker
     for (const p of this.players) {
-      p.rig.selectionRing.visible =
-        p === this.controlledPlayer || p === this.ballOwner;
+      const isControlled = p === this.controlledPlayer;
+      const isOwner = p === this.ballOwner;
+      p.rig.selectionRing.visible = isControlled || isOwner;
       if (p.rig.selectionRing.visible) {
         const mat = p.rig.selectionRing.material as THREE.MeshBasicMaterial;
-        mat.color.setHex(p === this.ballOwner ? 0xfacc15 : 0x38bdf8);
+        mat.color.setHex(isOwner ? 0xd6aa45 : 0x38bdf8);
+      }
+      p.rig.carrierMarker.visible = isOwner && !this.isTitleBackdrop;
+      if (p.rig.carrierMarker.visible) {
+        p.rig.carrierMarker.position.y = 2.48 + Math.sin(this.totalElapsed * 7.5) * 0.07;
       }
     }
 
@@ -1406,31 +1867,45 @@ export class RugbyEngine {
         this.ballPos.y = 0.18;
         // A drop goal cannot score after bouncing on the turf
         this.kickIsGoalAttempt = false;
+        const deepZone = Math.abs(this.ballPos.z) > 44 || this.kickoffInFlight;
         if (Math.abs(this.ballVel.y) > 1.8) {
-          // Rugby ball unpredictable bounce!
-          this.ballVel.y = -this.ballVel.y * 0.56;
-          this.ballVel.x = this.ballVel.x * 0.72 + (Math.random() - 0.5) * 1.4;
-          this.ballVel.z = this.ballVel.z * 0.72;
+          this.ballVel.y = -this.ballVel.y * (deepZone ? 0.46 : 0.56);
+          this.ballVel.x = this.ballVel.x * (deepZone ? 0.62 : 0.72) + (Math.random() - 0.5) * (deepZone ? 0.8 : 1.4);
+          this.ballVel.z = this.ballVel.z * (deepZone ? 0.60 : 0.72);
         } else {
           this.ballVel.y = 0;
-          this.ballVel.x *= 0.92;
-          this.ballVel.z *= 0.92;
+          this.ballVel.x *= 0.88;
+          this.ballVel.z *= 0.88;
+        }
+        if (Math.abs(this.ballPos.z) > 51) {
+          this.ballVel.x *= 0.84;
+          this.ballVel.z *= 0.80;
         }
       }
 
       // Check Touchline (|X| >= 35)
       if (Math.abs(this.ballPos.x) >= 35) {
         this.kickIsGoalAttempt = false;
+        this.kickoffInFlight = false;
+        this.awaitingTouchTarget = false;
+        const wasPenaltyTouch = this.penaltyTouchFlight;
+        const penTouchTeam = this.penaltyTouchTeam;
+        this.penaltyTouchFlight = false;
         if (this.isClockExpired()) {
           this.handleHalfOrFullTime();
           return;
         }
         const sideX = Math.sign(this.ballPos.x) * 35;
         const markZ = THREE.MathUtils.clamp(this.ballPos.z, -45, 45);
-        const throwingTeam: 'home' | 'away' =
-          this.lastTouchedTeam === 'home' ? 'away' : 'home';
+        const throwingTeam: 'home' | 'away' = wasPenaltyTouch
+          ? penTouchTeam
+          : this.lastTouchedTeam === 'home'
+          ? 'away'
+          : 'home';
         this.audio.playWhistle('short');
-        this.commentaryText = `Ball into touch! Lineout to ${throwingTeam === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName}.`;
+        this.commentaryText = wasPenaltyTouch
+          ? `Penalty kicked into touch! Attacking lineout throw for ${throwingTeam === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName}!`
+          : `Ball into touch! Lineout to ${throwingTeam === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName}.`;
         this.setupLineout(throwingTeam, markZ, sideX);
         return;
       }
@@ -1438,6 +1913,8 @@ export class RugbyEngine {
       // Check Dead-Ball / 22m Drop-out (|Z| >= 60)
       if (Math.abs(this.ballPos.z) >= 60) {
         this.kickIsGoalAttempt = false;
+        this.kickoffInFlight = false;
+        this.penaltyTouchFlight = false;
         if (this.isClockExpired()) {
           this.handleHalfOrFullTime();
           return;
@@ -1456,7 +1933,7 @@ export class RugbyEngine {
         if (this.passGraceTimer > 0 && p === this.passSourcePlayer) continue;
         const distSq =
           (p.pos.x - this.ballPos.x) ** 2 + (p.pos.z - this.ballPos.z) ** 2;
-        if (distSq < 1.85 * 1.85 && this.ballPos.y < 2.8) {
+        if (distSq < 1.95 * 1.95 && this.ballPos.y < 3.1) {
           // Check Forward Pass rule only on genuine forward throws (> 2.4m forward)
           if (this.isPassInFlight && p.teamSide === this.passSourceTeam) {
             const attackDir = p.teamSide === 'home' ? -1 : 1;
@@ -1500,12 +1977,17 @@ export class RugbyEngine {
           const wasInFlight = this.isPassInFlight || this.isKickInFlight;
           this.isPassInFlight = false;
           this.isKickInFlight = false;
+          this.kickoffInFlight = false;
           this.kickIsGoalAttempt = false;
+          this.penaltyTouchFlight = false;
           this.tackleGraceTimer = 0.5;
           if (wasInFlight) {
             p.pose = 'catch';
-            p.actionTimer = 0.24;
-            p.actionDuration = 0.24;
+            p.actionTimer = 0.18;
+            p.actionDuration = 0.18;
+          } else {
+            p.actionTimer = 0;
+            p.pose = Math.hypot(p.vel.x, p.vel.z) > 1.2 ? 'run' : 'idle';
           }
           if (p.teamSide === 'home') {
             this.controlledPlayer = p;
@@ -1527,11 +2009,19 @@ export class RugbyEngine {
 
       if (hasBall) {
         if (this.input.justPassLeft) {
-          this.executePass(cp, 'left');
+          this.executePass(cp, 'left', this.passDistanceMode);
         } else if (this.input.justPassRight) {
-          this.executePass(cp, 'right');
+          this.executePass(cp, 'right', this.passDistanceMode);
         } else if (this.input.justKickPunt) {
-          this.executeTacticalKick(cp, 'punt');
+          const playKick =
+            this.setPlayTimer > 0 && this.activeSetPlay === 'chip_chase'
+              ? 'chip'
+              : this.setPlayTimer > 0 && this.activeSetPlay === 'cross_field_kick'
+              ? 'cross_field'
+              : this.setPlayTimer > 0 && this.activeSetPlay === 'grubber_play'
+              ? 'grubber'
+              : 'punt';
+          this.executeTacticalKick(cp, playKick);
         } else if (this.input.justKickTouch) {
           this.executeTacticalKick(cp, 'punt', true);
         } else if (this.input.justKickGrubber) {
@@ -1653,15 +2143,15 @@ export class RugbyEngine {
           cp.facing = turned.angle;
           cp.turnLean = THREE.MathUtils.damp(cp.turnLean, THREE.MathUtils.clamp(turned.delta * 1.4, -0.35, 0.35), 10, dt);
           const mag = Math.hypot(cp.vel.x, cp.vel.z);
-          if (cp.pose !== 'catch') {
-            cp.pose = sprinting && mag > 7.8 ? 'sprint' : 'run';
+          if (cp.pose !== 'catch' || cp.actionTimer <= 0.10) {
+            cp.pose = sprinting && mag > 2.2 ? 'sprint' : 'run';
           }
           if (sprinting) cp.stamina = Math.max(0, cp.stamina - dt * (isForward ? 13 : 8.5));
         } else {
           cp.vel.x = THREE.MathUtils.damp(cp.vel.x, 0, 15, dt);
           cp.vel.z = THREE.MathUtils.damp(cp.vel.z, 0, 15, dt);
           cp.turnLean = THREE.MathUtils.damp(cp.turnLean, 0, 12, dt);
-          if (cp.pose !== 'catch') cp.pose = 'idle';
+          if (cp.pose !== 'catch' || cp.actionTimer <= 0.08) cp.pose = 'idle';
         }
       }
       if (!sprinting) {
@@ -1672,8 +2162,19 @@ export class RugbyEngine {
     // Update all AI players (all 30 in live backdrop mode, 29 others during active play)
     for (const p of this.players) {
       if (!p.isOnField || p.redCarded || p.yellowCardTimer > 0) continue;
-      if (p.actionTimer > 0) p.actionTimer -= dt;
-      if (this.isTitleBackdrop || p !== this.controlledPlayer) {
+      if (p.actionTimer > 0) {
+        p.actionTimer -= dt;
+        if (p.actionTimer <= 0) {
+          p.actionTimer = 0;
+          if (p.pose !== 'run' && p.pose !== 'sprint') {
+            p.pose = 'idle';
+          }
+        }
+      }
+      if (p.pose === 'tackled_ground' && p.actionTimer > 0) {
+        p.vel.x = THREE.MathUtils.damp(p.vel.x, 0, 7, dt);
+        p.vel.z = THREE.MathUtils.damp(p.vel.z, 0, 7, dt);
+      } else if (this.isTitleBackdrop || p !== this.controlledPlayer) {
         this.updateAIPlayer(p, dt);
       }
 
@@ -1684,7 +2185,32 @@ export class RugbyEngine {
       p.rig.root.rotation.y = p.facing;
 
       const speedMag = Math.hypot(p.vel.x, p.vel.z);
-      p.animPhase += dt * (2.5 + speedMag * 1.45);
+      p.animPhase += dt * (2.6 + speedMag * 1.65);
+
+      // Anti-glide safeguard: any moving player not locked in an active timed contact/pass/kick skill must run/sprint
+      const activeTimedPose =
+        p.actionTimer > 0 &&
+        (p.pose === 'tackle' ||
+          p.pose === 'tackled_ground' ||
+          p.pose === 'try_dive' ||
+          p.pose === 'kick' ||
+          p.pose === 'pass' ||
+          p.pose === 'sidestep' ||
+          p.pose === 'fend' ||
+          p.pose === 'dummy' ||
+          (p.pose === 'catch' && p.actionTimer > 0.10));
+      if (!activeTimedPose) {
+        if (speedMag > 0.65) {
+          const isSprint =
+            (p === this.controlledPlayer && this.input.sprintHeld && p.stamina > 6) ||
+            speedMag > 7.35 ||
+            (p === this.ballOwner && speedMag > 6.5);
+          p.pose = isSprint ? 'sprint' : 'run';
+        } else if (p.pose === 'run' || p.pose === 'sprint' || p.pose === 'catch') {
+          p.pose = 'idle';
+        }
+      }
+
       const actProg =
         p.actionTimer > 0 && p.actionDuration > 0
           ? THREE.MathUtils.clamp(1 - p.actionTimer / p.actionDuration, 0, 1)
@@ -1797,12 +2323,22 @@ export class RugbyEngine {
               continue;
             }
 
-            // Offload in the tackle if carrier has high passing/handling & trailing support!
-            if (bo.profile.attributes.handling > 74 && Math.random() < 0.20) {
+            // Offload in the tackle scaled by team Playing Tempo & player handling!
+            const carrierTeamTactics = bo.teamSide === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
+            const offloadChance =
+              carrierTeamTactics.playingTempo === 'fast_offload'
+                ? 0.36
+                : carrierTeamTactics.playingTempo === 'controlled'
+                ? 0.08
+                : 0.20;
+            const offloadMinHandling = carrierTeamTactics.playingTempo === 'fast_offload' ? 66 : 74;
+            if (bo.profile.attributes.handling > offloadMinHandling && Math.random() < offloadChance) {
               const dir: 'left' | 'right' = bo.pos.x > 0 ? 'left' : 'right';
-              const offloadMate = this.findPassTarget(bo, dir) ?? this.findPassTarget(bo, dir === 'left' ? 'right' : 'left');
+              const offloadMate =
+                this.findPassTarget(bo, dir, 'short') ??
+                this.findPassTarget(bo, dir === 'left' ? 'right' : 'left', 'short');
               if (offloadMate && offloadMate.pos.distanceTo(bo.pos) < 10.5) {
-                this.executePass(bo, offloadMate.pos.x < bo.pos.x ? 'left' : 'right');
+                this.executePass(bo, offloadMate.pos.x < bo.pos.x ? 'left' : 'right', 'short');
                 this.commentaryText = `Sensational offload out of the tackle by ${bo.profile.name}!`;
                 return;
               }
@@ -1839,7 +2375,7 @@ export class RugbyEngine {
               }
             }
 
-            // Check if Maul forms (heavy forward held upright with support nearby)
+            // Check if Maul forms (heavy forward held upright with support nearby; higher for Forward Dominance)
             const supportNearby = this.players.some(
               (s) =>
                 s !== bo &&
@@ -1847,7 +2383,12 @@ export class RugbyEngine {
                 s.profile.group === 'forward' &&
                 s.pos.distanceToSquared(bo.pos) < 8.5
             );
-            if (bo.profile.group === 'forward' && supportNearby && def.pose !== 'tackle' && Math.random() < 0.28) {
+            const maulChance =
+              carrierTeamTactics.overallStrategy === 'forward_dominance' ||
+              carrierTeamTactics.attackFormation === 'forward_heavy'
+                ? 0.42
+                : 0.25;
+            if (bo.profile.group === 'forward' && supportNearby && def.pose !== 'tackle' && Math.random() < maulChance) {
               this.setupMaul(bo, def);
               return;
             }
@@ -1861,21 +2402,567 @@ export class RugbyEngine {
     }
   }
 
+  private updateTacticalIntelligence(dt: number): void {
+    this.intelTimer -= dt;
+    if (this.intelTimer > 0) return;
+    this.intelTimer = 0.22;
+
+    const halfDuration = Math.max(60, this.settings.matchHalfMinutes * 60);
+    const totalRemain =
+      this.half === 1
+        ? halfDuration * 2 - this.clockSeconds
+        : Math.max(0, halfDuration - this.clockSeconds);
+
+    const evaluateSide = (side: 'home' | 'away') => {
+      const myTeam = side === 'home' ? this.homeTeam : this.awayTeam;
+      const tactics = myTeam.tactics;
+      const oppSide: 'home' | 'away' = side === 'home' ? 'away' : 'home';
+      const attackDir = side === 'home' ? -1 : 1;
+      const ballAdv = this.ballPos.z * attackDir; // -50 (own tryline) .. +50 (opp tryline)
+
+      const zone: 'own_22' | 'own_half' | 'opp_half' | 'red_zone' =
+        ballAdv < -24 ? 'own_22' : ballAdv < 0 ? 'own_half' : ballAdv < 28 ? 'opp_half' : 'red_zone';
+
+      const myScore = side === 'home' ? this.stats.homeScore : this.stats.awayScore;
+      const oppScore = side === 'home' ? this.stats.awayScore : this.stats.homeScore;
+      const scoreDiff = myScore - oppScore;
+      const urgency =
+        scoreDiff < 0 && totalRemain < 45 ? 1 : scoreDiff > 6 && totalRemain < 40 ? -1 : 0;
+
+      // Scan opponent outer defenders to spot wide gaps or blindside overlaps
+      let leftDefs = 0;
+      let rightDefs = 0;
+      let compressedPack = 0;
+      for (const opp of this.players) {
+        if (opp.teamSide !== oppSide || !opp.isOnField || opp.redCarded || opp.yellowCardTimer > 0) {
+          continue;
+        }
+        if (opp.pos.x < -12) leftDefs++;
+        else if (opp.pos.x > 12) rightDefs++;
+        if (Math.abs(opp.pos.x - this.ballPos.x) < 10) compressedPack++;
+      }
+      const wideGapSide: -1 | 1 =
+        leftDefs < rightDefs
+          ? -1
+          : rightDefs < leftDefs
+          ? 1
+          : this.ballPos.x > 0
+          ? -1
+          : 1;
+
+      // Adaptive Defence System when team is pinned inside own 22m or closing out match
+      let effectiveDefSystem: DefensiveSystem = tactics.defensiveSystem;
+      if (zone === 'own_22' || ballAdv < -34) {
+        effectiveDefSystem = 'goal_line';
+      } else if (urgency > 0 && ballAdv > -15) {
+        effectiveDefSystem = 'blitz';
+      } else if (urgency < 0 && tactics.defensiveSystem === 'blitz') {
+        effectiveDefSystem = 'drift';
+      }
+
+      // Adaptive Attack Formation on possession shifts & urgency
+      let effectiveFormation: AttackFormation = tactics.attackFormation;
+      if (urgency > 0) {
+        effectiveFormation = 'wide_attack';
+      } else if (zone === 'red_zone' && tactics.overallStrategy === 'forward_dominance') {
+        effectiveFormation = 'forward_heavy';
+      } else if (zone === 'own_22' && tactics.overallStrategy === 'territorial') {
+        effectiveFormation = 'forward_heavy';
+      }
+
+      const intel = side === 'home' ? this.homeIntel : this.awayIntel;
+      intel.zone = zone;
+      intel.urgency = urgency;
+      intel.wideGapSide = wideGapSide;
+      intel.effectiveDefSystem = effectiveDefSystem;
+      intel.effectiveFormation = effectiveFormation;
+
+      // Smart AI Play Caller when AI holds or contests possession in open play
+      const isAiPossessor =
+        (side === 'away' || this.isTitleBackdrop) &&
+        this.possessionSide === side &&
+        this.phase === 'OPEN_PLAY' &&
+        this.setPlayTimer <= 0.1;
+
+      if (isAiPossessor && this.ballOwner?.teamSide === side) {
+        const oppDefSys = (oppSide === 'home' ? this.homeIntel : this.awayIntel).effectiveDefSystem;
+        let nextPlay: SetPlayId = 'standard';
+
+        if (zone === 'red_zone') {
+          if (tactics.overallStrategy === 'forward_dominance' || compressedPack < 4) {
+            nextPlay = Math.random() < 0.55 ? 'pick_and_go' : 'crash_ball';
+          } else {
+            nextPlay = Math.random() < 0.5 ? 'overlap_attack' : 'switch_pass';
+          }
+        } else if (oppDefSys === 'blitz' || oppDefSys === 'umbrella') {
+          const r = Math.random();
+          nextPlay = r < 0.34 ? 'chip_chase' : r < 0.68 ? 'grubber_play' : 'inside_pass';
+        } else if (compressedPack >= 6 || oppDefSys === 'goal_line' || oppDefSys === 'short_side') {
+          const r = Math.random();
+          if (r < 0.28 && zone === 'opp_half') nextPlay = 'cross_field_kick';
+          else if (r < 0.60) nextPlay = 'miss_pass';
+          else nextPlay = 'overlap_attack';
+        } else if (tactics.overallStrategy === 'expansive' || tactics.overallStrategy === 'counter_attack') {
+          const options: SetPlayId[] = ['wide_spin', 'miss_loop', 'dummy_runner', 'overlap_attack', 'switch_pass'];
+          nextPlay = options[Math.floor(Math.random() * options.length)];
+        } else if (tactics.overallStrategy === 'forward_dominance') {
+          const options: SetPlayId[] = ['crash_ball', 'pick_and_go', 'dummy_runner', 'inside_pass'];
+          nextPlay = options[Math.floor(Math.random() * options.length)];
+        } else {
+          const options: SetPlayId[] = ['standard', 'switch_pass', 'dummy_runner', 'miss_pass', 'crash_ball'];
+          nextPlay = options[Math.floor(Math.random() * options.length)];
+        }
+
+        if (nextPlay !== 'standard') {
+          this.activeSetPlay = nextPlay;
+          this.setPlayTimer = 5.4;
+        }
+      }
+    };
+
+    evaluateSide('home');
+    evaluateSide('away');
+  }
+
+  private getAttackSupportSlot(
+    p: SimPlayer,
+    bo: SimPlayer,
+    attackDir: number,
+    formation: AttackFormation,
+    play: SetPlayId,
+    playActive: boolean
+  ): { x: number; z: number; speedMul: number | null } {
+    const num = p.profile.positionNumber;
+    const intel = p.teamSide === 'home' ? this.homeIntel : this.awayIntel;
+    const spreadDir = Math.abs(bo.pos.x) > 6 ? (bo.pos.x > 0 ? -1 : 1) : intel.wideGapSide;
+
+    // 1. Specific Attacking Set Plays override base pod shape dynamically!
+    if (playActive && play !== 'standard') {
+      if (play === 'crash_ball') {
+        if (num === 12 || num === 8) {
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * (num === 12 ? 3.2 : 2.1), -30, 30),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.4, -52, 52),
+            speedMul: 1.20,
+          };
+        }
+        if (num <= 5) {
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + (num - 3) * 2.0, -31, 31),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.2, -52, 52),
+            speedMul: null,
+          };
+        }
+      } else if (play === 'pick_and_go') {
+        if (num <= 8 || num === 9) {
+          const wedgeX = num === 9 ? 0 : ((num % 4) - 1.5) * 1.65;
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + wedgeX, -30, 30),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * (1.3 + (num % 2) * 0.7), -52, 52),
+            speedMul: 1.12,
+          };
+        }
+      } else if (play === 'switch_pass') {
+        if (num === 12 || num === 13) {
+          // Cut back against carrier's lateral drift for classic scissor switch!
+          const cutBackSign = bo.vel.x !== 0 ? -Math.sign(bo.vel.x) : -spreadDir;
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + cutBackSign * (num === 12 ? 3.8 : 6.4), -31, 31),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.8, -52, 52),
+            speedMul: 1.24,
+          };
+        }
+      } else if (play === 'dummy_runner') {
+        if (num === 8 || num === 12) {
+          // Decoy flat hard unders line inside shoulder to hold defenders
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * 4.0, -30, 30),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 0.85, -52, 52),
+            speedMul: 1.24,
+          };
+        }
+        if (num === 10 || num === 13 || num === 15) {
+          const deepSlot = num === 10 ? 7.2 : num === 13 ? 13.5 : 19.5;
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * deepSlot, -32, 32),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.8, -52, 52),
+            speedMul: 1.20,
+          };
+        }
+      } else if (play === 'miss_loop') {
+        if (num === 12) {
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * 5.2, -31, 31),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.8, -52, 52),
+            speedMul: 1.16,
+          };
+        }
+        if (num === 10 && bo.profile.positionNumber !== 10) {
+          // Loop runner wraps outside #12
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * 10.5, -31, 31),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.5, -52, 52),
+            speedMul: 1.24,
+          };
+        }
+        if (num === 13 || num === 15) {
+          const slot = num === 13 ? 14.5 : 21.5;
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * slot, -32, 32),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.2, -52, 52),
+            speedMul: 1.22,
+          };
+        }
+      } else if (play === 'miss_pass') {
+        if (num === 12) {
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * 5.0, -30, 30),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.1, -52, 52),
+            speedMul: 1.15,
+          };
+        }
+        if (num === 13 || num === 11 || num === 14) {
+          const wideX = num === 13 ? bo.pos.x + spreadDir * 15.5 : p.teamSide === 'home' ? (num === 11 ? -30.5 : 30.5) : (num === 11 ? 30.5 : -30.5);
+          return {
+            x: THREE.MathUtils.clamp(wideX, -32, 32),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.2, -52, 52),
+            speedMul: 1.24,
+          };
+        }
+      } else if (play === 'inside_pass') {
+        if (num === 11 || num === 14 || num === 15) {
+          // Wing/Fullback slices aggressively inside carrier hip!
+          const sideSign = bo.pos.x >= 0 ? -1 : 1;
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + sideSign * (num === 15 ? 4.4 : 2.6), -30, 30),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.6, -52, 52),
+            speedMul: 1.26,
+          };
+        }
+      } else if (play === 'overlap_attack') {
+        if (num === 13 || num === 15 || num === 11 || num === 14) {
+          const slot = num === 13 ? 13.5 : num === 15 ? 20.5 : 29.0;
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * slot, -32.2, 32.2),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.8, -52, 52),
+            speedMul: 1.25,
+          };
+        }
+      } else if (play === 'wide_spin') {
+        if (num >= 10) {
+          const wideSlot = num === 10 ? 5.8 : num === 12 ? 12.2 : num === 13 ? 19.2 : num === 15 ? 25.5 : 30.5;
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * wideSlot, -32.2, 32.2),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.0, -52, 52),
+            speedMul: 1.22,
+          };
+        }
+      } else if (play === 'chip_chase' || play === 'grubber_play') {
+        if (num === 11 || num === 14 || num === 13 || num === 15) {
+          return {
+            x: THREE.MathUtils.clamp(bo.pos.x + (num === 11 ? -13 : num === 14 ? 13 : 6), -31, 31),
+            z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.4, -52, 52),
+            speedMul: 1.20,
+          };
+        }
+      } else if (play === 'cross_field_kick') {
+        if (num === 11 || num === 14) {
+          const edgeSign = (num === 11 ? -1 : 1) * (p.teamSide === 'home' ? 1 : -1);
+          return {
+            x: THREE.MathUtils.clamp(edgeSign * 28.5, -32.5, 32.5),
+            z: THREE.MathUtils.clamp(bo.pos.z + attackDir * 2.5, -50, 50), // Wait flat for wide spiral kick
+            speedMul: 1.24,
+          };
+        }
+      }
+    }
+
+    // 2. Base Attacking Formation Shape (1-3-3-1, 2-4-2, Wide Attack, Forward-Heavy)
+    if (num === 9) {
+      return {
+        x: THREE.MathUtils.clamp(bo.pos.x + (bo.pos.x > 0 ? -1.9 : 1.9), -32, 32),
+        z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.3, -52, 52),
+        speedMul: null,
+      };
+    }
+
+    if (formation === '2-4-2') {
+      // Twin 2-man edge pods (#1,#6 left; #3,#7 right) + 4-man middle pod (#2,#4,#5,#8)
+      if (num === 1 || num === 6) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x - 12.5 - (num === 6 ? 2.2 : 0), -31, 31),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.8, -52, 52),
+          speedMul: null,
+        };
+      }
+      if (num === 3 || num === 7) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + 12.5 + (num === 7 ? 2.2 : 0), -31, 31),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.8, -52, 52),
+          speedMul: null,
+        };
+      }
+      if (num === 2 || num === 4 || num === 5 || num === 8) {
+        const podSlot = num === 2 ? -3.0 : num === 4 ? -1.0 : num === 5 ? 1.0 : 3.0;
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + podSlot, -30, 30),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.4, -52, 52),
+          speedMul: null,
+        };
+      }
+    } else if (formation === 'wide_attack') {
+      if (num <= 5) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + (num - 3) * 2.6, -31, 31),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.6, -52, 52),
+          speedMul: null,
+        };
+      }
+      if (num >= 6 && num <= 8) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + (num === 6 ? -11.5 : num === 7 ? 11.5 : 0), -31, 31),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.1, -52, 52),
+          speedMul: null,
+        };
+      }
+      if (num === 10 || num === 12 || num === 13) {
+        const slot = num === 10 ? 7.6 : num === 12 ? 15.0 : 22.8;
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * slot, -32, 32),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * (num === 10 ? 3.2 : 4.6), -52, 52),
+          speedMul: null,
+        };
+      }
+    } else if (formation === 'forward_heavy') {
+      if (num <= 8) {
+        const heavySlot = num <= 4 ? (num - 2.5) * 1.9 : (num - 6.5) * 2.3;
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + heavySlot, -30, 30),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * (num <= 4 ? 1.8 : 3.1), -52, 52),
+          speedMul: null,
+        };
+      }
+    } else {
+      // 1-3-3-1 Structure: 1 Left edge (#1,#6), 3 Central (#2,#4,#3), 3 Right-Mid (#5,#7,#8), plus #15 link
+      if (num === 1 || num === 6) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x - (num === 1 ? 11.0 : 13.0), -31, 31),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.9, -52, 52),
+          speedMul: null,
+        };
+      }
+      if (num === 2 || num === 3 || num === 4) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + (num === 2 ? -2.4 : num === 4 ? 0 : 2.4), -31, 31),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.2, -52, 52),
+          speedMul: null,
+        };
+      }
+      if (num === 5 || num === 7 || num === 8) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + (num === 5 ? 6.5 : num === 7 ? 9.5 : 12.2), -31, 31),
+          z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.0, -52, 52),
+          speedMul: null,
+        };
+      }
+    }
+
+    // Standard Backline Receivers (#10, #12, #13, #11, #14, #15)
+    if (num === 10) {
+      return {
+        x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * 6.5, -31, 31),
+        z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.3, -52, 52),
+        speedMul: null,
+      };
+    }
+    if (num === 12 || num === 13) {
+      const centreSlot = num === 12 ? 12.6 : 19.2;
+      return {
+        x: THREE.MathUtils.clamp(bo.pos.x + spreadDir * centreSlot, -31.5, 31.5),
+        z: THREE.MathUtils.clamp(bo.pos.z - attackDir * (num === 12 ? 4.3 : 5.4), -52, 52),
+        speedMul: null,
+      };
+    }
+    if (num === 11 || num === 14) {
+      const wingX = num === 11 ? -29.5 : 29.5;
+      return {
+        x: p.teamSide === 'home' ? wingX : -wingX,
+        z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 4.0, -52, 52),
+        speedMul: null,
+      };
+    }
+    // #15 Fullback chime-in / pendulum link
+    return {
+      x: THREE.MathUtils.clamp(bo.pos.x * 0.45 + spreadDir * 14.0, -31, 31),
+      z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 8.0, -52, 52),
+      speedMul: null,
+    };
+  }
+
+  private getDefenseSlot(
+    p: SimPlayer,
+    bo: SimPlayer,
+    defSystem: DefensiveSystem,
+    attackDir: number,
+    closerDefs: number,
+    distToCarrier: number
+  ): { x: number; z: number; speedMul: number | null; shouldLunge: boolean } {
+    const num = p.profile.positionNumber;
+    const carrierAheadOfLine = (p.pos.z - bo.pos.z) * attackDir > 1.8;
+
+    const lineOffset =
+      defSystem === 'blitz'
+        ? 1.75
+        : defSystem === 'goal_line'
+        ? 1.35
+        : defSystem === 'drift'
+        ? 3.7
+        : defSystem === 'umbrella'
+        ? 2.8
+        : 2.5;
+    const lineZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * lineOffset, -51, 51);
+    const tackleGate = defSystem === 'blitz' ? 12.8 : defSystem === 'goal_line' ? 9.5 : 11.2;
+    const isPrimaryTackler = closerDefs < 2 && distToCarrier < tackleGate;
+
+    // Backfield Kick Coverage Pendulum (#15 + Far-side Winger cover kicks cleanly!)
+    const wingCoverX = num === 11 ? -25 : 25;
+    const isFarWing =
+      (num === 11 || num === 14) &&
+      Math.sign(wingCoverX * (p.teamSide === 'home' ? 1 : -1)) !== Math.sign(bo.pos.x || 1);
+
+    if (num === 15) {
+      if (distToCarrier < 12.5 || carrierAheadOfLine) {
+        return {
+          x: THREE.MathUtils.clamp(bo.pos.x + bo.vel.x * 0.25, -34, 34),
+          z: THREE.MathUtils.clamp(bo.pos.z + bo.vel.z * 0.25, -55, 55),
+          speedMul: 1.28,
+          shouldLunge: distToCarrier < 2.9,
+        };
+      }
+      const depth = defSystem === 'goal_line' ? 7.0 : 15.0;
+      return {
+        x: THREE.MathUtils.clamp(-bo.pos.x * 0.35 + bo.pos.x * 0.45, -26, 26),
+        z: THREE.MathUtils.clamp(bo.pos.z - attackDir * depth, -54, 54),
+        speedMul: null,
+        shouldLunge: false,
+      };
+    }
+
+    if (isFarWing && defSystem !== 'goal_line' && !isPrimaryTackler) {
+      const edgeSign = (num === 11 ? -1 : 1) * (p.teamSide === 'home' ? 1 : -1);
+      return {
+        x: THREE.MathUtils.clamp(edgeSign * 24.5, -32.5, 32.5),
+        z: THREE.MathUtils.clamp(bo.pos.z - attackDir * 10.5, -53, 53),
+        speedMul: null,
+        shouldLunge: false,
+      };
+    }
+
+    if (isPrimaryTackler) {
+      return {
+        x: THREE.MathUtils.clamp(bo.pos.x + bo.vel.x * 0.20, -34, 34),
+        z: THREE.MathUtils.clamp(bo.pos.z + bo.vel.z * 0.20, -55, 55),
+        speedMul: distToCarrier > 4.5 ? (defSystem === 'blitz' ? 1.24 : 1.18) : distToCarrier >= 2.8 ? 0.90 : 1.24,
+        shouldLunge: distToCarrier < 2.95,
+      };
+    }
+
+    const openSideSign = bo.pos.x >= 0 ? -1 : 1;
+    let gx = p.pos.x;
+    let gz = lineZ;
+
+    if (defSystem === 'short_side') {
+      // #6 Blindside, #9, and blindside wing clamp narrow blind channel aggressively!
+      if (num === 6 || num === 9) {
+        gx = THREE.MathUtils.clamp(bo.pos.x - openSideSign * (num === 6 ? 4.2 : 1.5), -32, 32);
+        gz = THREE.MathUtils.clamp(lineZ + attackDir * 0.65, -52, 52);
+      } else if (num === 11 || num === 14) {
+        const edgeSign = (num === 11 ? -1 : 1) * (p.teamSide === 'home' ? 1 : -1);
+        const onBlind = Math.sign(edgeSign) !== openSideSign;
+        gx = THREE.MathUtils.clamp(onBlind ? bo.pos.x - openSideSign * 7.5 : edgeSign * 26, -32.5, 32.5);
+        gz = THREE.MathUtils.clamp(lineZ + (onBlind ? attackDir * 0.8 : 0), -52, 52);
+      } else if (num === 10 || num === 12 || num === 13) {
+        const midIdx = num === 10 ? 1 : num === 12 ? 2 : 3;
+        gx = THREE.MathUtils.clamp(bo.pos.x + openSideSign * (4.2 + midIdx * 4.8), -32, 32);
+      } else {
+        const pillarOffsets: Record<number, number> = { 1: -4.4, 4: -2.2, 2: -0.6, 3: 0.6, 5: 2.2, 8: 4.4, 7: 6.2 };
+        gx = THREE.MathUtils.clamp(bo.pos.x + (pillarOffsets[num] ?? 0), -32, 32);
+      }
+    } else if (defSystem === 'umbrella') {
+      // Wingers push hard up-and-in ahead of centres to choke outside wide passes!
+      if (num === 11 || num === 14) {
+        const edgeSign = (num === 11 ? -1 : 1) * (p.teamSide === 'home' ? 1 : -1);
+        gx = THREE.MathUtils.clamp(bo.pos.x * 0.25 + edgeSign * 21.0, -31.5, 31.5);
+        gz = THREE.MathUtils.clamp(lineZ + attackDir * 1.6, -52, 52);
+      } else if (num === 10 || num === 12 || num === 13) {
+        const midIdx = num === 10 ? 1 : num === 12 ? 2 : 3;
+        gx = THREE.MathUtils.clamp(bo.pos.x + openSideSign * (4.8 + midIdx * 4.9), -32, 32);
+        gz = THREE.MathUtils.clamp(lineZ - attackDir * (num === 13 ? -0.6 : 0.4), -52, 52);
+      } else if (num === 6 || num === 7) {
+        gx = THREE.MathUtils.clamp(bo.pos.x + (num === 6 ? -openSideSign * 5.8 : openSideSign * 5.5), -32, 32);
+      } else if (num === 9) {
+        gx = THREE.MathUtils.clamp(bo.pos.x - openSideSign * 1.4, -32, 32);
+        gz = THREE.MathUtils.clamp(lineZ - attackDir * 2.2, -52, 52);
+      } else {
+        const pillarOffsets: Record<number, number> = { 1: -5.0, 4: -2.5, 2: -0.6, 3: 0.6, 5: 2.5, 8: 5.0 };
+        gx = THREE.MathUtils.clamp(bo.pos.x + (pillarOffsets[num] ?? 0), -32, 32);
+      }
+    } else if (defSystem === 'goal_line') {
+      // Compact 1.5m–1.9m brick wall directly guarding the try line
+      const wallSlots: Record<number, number> = {
+        1: -5.4, 4: -3.6, 2: -1.8, 3: 0, 5: 1.8, 8: 3.6, 7: 5.4,
+        6: -7.6, 9: 7.4, 10: -10.5, 12: 10.5, 13: -14.5, 11: 14.5, 14: 20.5,
+      };
+      gx = THREE.MathUtils.clamp(bo.pos.x * 0.4 + (wallSlots[num] ?? 0), -32.5, 32.5);
+      gz = THREE.MathUtils.clamp(lineZ, -52, 52);
+    } else {
+      // Drift (outside push +2.2m) vs Blitz (tight flat shoot up)
+      const driftShift = defSystem === 'drift' ? openSideSign * 2.4 : 0;
+      if (num === 11 || num === 14) {
+        const edgeSign = (num === 11 ? -1 : 1) * (p.teamSide === 'home' ? 1 : -1);
+        gx = THREE.MathUtils.clamp(bo.pos.x * 0.25 + edgeSign * 24.5 + driftShift, -32.5, 32.5);
+      } else if (num === 9) {
+        gx = THREE.MathUtils.clamp(bo.pos.x - openSideSign * 1.2, -32, 32);
+      } else if (num === 10 || num === 12 || num === 13) {
+        const midIdx = num === 10 ? 1 : num === 12 ? 2 : 3;
+        gx = THREE.MathUtils.clamp(bo.pos.x + openSideSign * (4.5 + midIdx * 5.2) + driftShift, -32, 32);
+      } else if (num === 6 || num === 7) {
+        gx = THREE.MathUtils.clamp(bo.pos.x + (num === 6 ? -openSideSign * 6.5 : openSideSign * 5.8) + driftShift * 0.5, -32, 32);
+      } else {
+        const pillarOffsets: Record<number, number> = { 1: -5.0, 4: -2.5, 2: -0.6, 3: 0.6, 5: 2.5, 8: 5.0 };
+        gx = THREE.MathUtils.clamp(bo.pos.x + (pillarOffsets[num] ?? 0) + driftShift * 0.4, -32, 32);
+      }
+      gz =
+        num <= 5 || num === 8
+          ? lineZ
+          : THREE.MathUtils.clamp(lineZ - attackDir * (num === 9 ? 2.5 : defSystem === 'blitz' ? -0.35 : 0.9), -52, 52);
+    }
+
+    let speedMul: number | null = null;
+    if (carrierAheadOfLine) {
+      gz = THREE.MathUtils.clamp(bo.pos.z - attackDir * 4.5, -53, 53);
+      speedMul = 1.20;
+    } else if (defSystem === 'blitz' && (p.pos.z - gz) * attackDir < -0.8) {
+      speedMul = 1.15;
+    }
+    return { x: gx, z: gz, speedMul, shouldLunge: false };
+  }
+
   private updateAIPlayer(p: SimPlayer, dt: number): void {
     const attackDir = p.teamSide === 'home' ? -1 : 1;
     const num = p.profile.positionNumber;
     const isForward = p.profile.group === 'forward';
-    // Stark speed gap: nimble Backs fly in open field, heavy Forwards rumble & control close quarters
+    const teamTactics = p.teamSide === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
+    const intel = p.teamSide === 'home' ? this.homeIntel : this.awayIntel;
     const groupBase = isForward ? 5.65 : 7.45;
     const baseSpd = groupBase + (p.profile.attributes.speed / 100) * (isForward ? 2.65 : 4.35);
-    const fatigueFactor = p.stamina < 32 ? 0.78 : 1.0;
+    const fatigueFactor = p.stamina < 32 ? 0.86 : 1.0;
 
-    // If AI holds the ball -> Position-Specific Rugby Decisions (#1-#15), Set Plays, Fends, Steps & Kicking
+    // 1. AI With Ball — Role-Specific Decisions (#1–#15), Tactical Plays, Short/Long Passing & Kicking
     if (p === this.ballOwner) {
       let targetX = p.pos.x;
       const targetZ = p.pos.z + attackDir * 15;
 
-      // Scan defender congestion in Left / Center / Right forward cones
       let nearestDefDist = Infinity;
       let nearestDefX = 0;
       let leftPressure = 0;
@@ -1904,11 +2991,10 @@ export class RugbyEngine {
       const isPlaymaker = num === 9 || num === 10;
       const isWing = num === 11 || num === 14;
 
-      // Position-specific running lines: tight five punch straight gain-line; backs target outside/wide seams
       if (Math.abs(p.pos.x) > 29.5) {
         targetX = isWing ? p.pos.x - Math.sign(p.pos.x) * 2.5 : p.pos.x - Math.sign(p.pos.x) * 6;
-      } else if (isTightFive) {
-        targetX = p.pos.x + (centerPressure > 0.35 ? (leftPressure <= rightPressure ? -1.8 : 1.8) : 0);
+      } else if (isTightFive || this.activeSetPlay === 'pick_and_go' || this.activeSetPlay === 'crash_ball') {
+        targetX = p.pos.x + (centerPressure > 0.36 ? (leftPressure <= rightPressure ? -1.8 : 1.8) : 0);
       } else if (isWing) {
         const laneSign = p.pos.x >= 0 ? 1 : -1;
         targetX = nearestDefDist < 4.5 ? p.pos.x + (p.pos.x > nearestDefX ? 4.5 : -4.5) : p.pos.x + laneSign * 1.4;
@@ -1916,70 +3002,109 @@ export class RugbyEngine {
         targetX = leftPressure <= rightPressure ? p.pos.x - 5.5 : p.pos.x + 5.5;
       }
 
-      // Active Set Play triggers when AI carries on the set-play team
+      // Active Tactical Play execution by AI ball carrier
       if (this.setPlayTimer > 0 && p.teamSide === this.possessionSide) {
-        if (this.activeSetPlay === 'chip_chase' && (num === 10 || num === 12 || num === 13) && nearestDefDist < 7.5 && centerPressure > 0.25) {
+        if (this.activeSetPlay === 'chip_chase' && (num === 10 || num === 12 || num === 13) && nearestDefDist < 7.8 && centerPressure > 0.22) {
+          this.executeTacticalKick(p, 'chip');
+          return;
+        }
+        if (this.activeSetPlay === 'grubber_play' && (num === 10 || num === 12 || num === 13) && nearestDefDist < 7.8 && centerPressure > 0.22) {
           this.executeTacticalKick(p, 'grubber');
           return;
         }
-        if ((this.activeSetPlay === 'wide_spin' || this.activeSetPlay === 'miss_loop') && isPlaymaker && nearestDefDist < 10.0) {
-          const dir = leftPressure <= rightPressure ? 'left' : 'right';
-          const support = this.findPassTarget(p, dir) ?? this.findPassTarget(p, dir === 'left' ? 'right' : 'left');
+        if (this.activeSetPlay === 'cross_field_kick' && num === 10 && nearestDefDist < 11.0) {
+          this.executeTacticalKick(p, 'cross_field');
+          return;
+        }
+        const longPlay =
+          this.activeSetPlay === 'wide_spin' ||
+          this.activeSetPlay === 'miss_pass' ||
+          this.activeSetPlay === 'overlap_attack';
+        const shortPlay =
+          this.activeSetPlay === 'switch_pass' ||
+          this.activeSetPlay === 'inside_pass' ||
+          this.activeSetPlay === 'dummy_runner' ||
+          this.activeSetPlay === 'miss_loop';
+        if ((longPlay || shortPlay) && (isPlaymaker || num === 12) && nearestDefDist < 10.5) {
+          const dir: 'left' | 'right' = p.pos.x >= 0 ? 'left' : 'right';
+          const desiredDist: PassDistanceMode = longPlay ? 'long' : 'short';
+          const support =
+            this.findPassTarget(p, dir, desiredDist) ??
+            this.findPassTarget(p, dir === 'left' ? 'right' : 'left', desiredDist);
           if (support) {
-            this.executePass(p, support.pos.x < p.pos.x ? 'left' : 'right');
+            this.executePass(p, support.pos.x < p.pos.x ? 'left' : 'right', desiredDist);
             return;
           }
         }
       }
 
-      // Territory clearance punt from #10 Fly-half or #15 Fullback (or #9 box kick) inside own 22m under pressure
+      // Territory clearance kick governed by Kicking Strategy (#9 box kick / #10 / #15)
+      const inExitZone =
+        teamTactics.kickingStrategy === 'box_exit' || teamTactics.kickingStrategy === 'territorial_pin'
+          ? p.pos.z * attackDir < -8
+          : p.pos.z * attackDir < -18;
       if (
-        (num === 10 || num === 15 || (num === 9 && p.pos.z * attackDir < -26)) &&
-        p.pos.z * attackDir < -14 &&
-        nearestDefDist < 7.2 &&
-        centerPressure > 0.24
+        teamTactics.kickingStrategy !== 'minimal' &&
+        (num === 10 || num === 15 || (num === 9 && inExitZone)) &&
+        inExitZone &&
+        nearestDefDist < 7.6 &&
+        centerPressure > 0.23
       ) {
-        this.executeTacticalKick(p, 'punt', true);
+        const useBox = teamTactics.kickingStrategy === 'contestable_chase' && Math.random() < 0.45;
+        this.executeTacticalKick(p, useBox ? 'chip' : 'punt', !useBox);
         return;
       }
 
-      // Scrum-half (#9) distributes sharply to #10 / pods unless a clear fringe snipe gap opens
-      if (num === 9 && nearestDefDist < 8.5) {
-        const dir = p.pos.x >= 0 ? 'left' : 'right';
-        const target = this.findPassTarget(p, dir) ?? this.findPassTarget(p, dir === 'left' ? 'right' : 'left');
+      // #9 Scrum-half sharp distribution unless pick_and_go fringe snipe is called
+      if (num === 9 && this.activeSetPlay !== 'pick_and_go' && nearestDefDist < 8.5) {
+        const dir: 'left' | 'right' = p.pos.x >= 0 ? 'left' : 'right';
+        const mode: PassDistanceMode = teamTactics.overallStrategy === 'expansive' ? 'long' : 'short';
+        const target =
+          this.findPassTarget(p, dir, mode) ??
+          this.findPassTarget(p, dir === 'left' ? 'right' : 'left', mode);
         if (target) {
-          this.executePass(p, target.pos.x < p.pos.x ? 'left' : 'right');
+          this.executePass(p, target.pos.x < p.pos.x ? 'left' : 'right', mode);
           return;
         }
       }
 
-      // Position-weighted decision under defensive pressure
-      if (nearestDefDist < (isPlaymaker ? 6.2 : 4.8)) {
+      // Position & Strategy-weighted passing / kicking under pressure
+      if (nearestDefDist < (isPlaymaker ? 6.4 : 4.8)) {
         const openSide: 'left' | 'right' = nearestDefX > p.pos.x ? 'left' : 'right';
-        const support = this.findPassTarget(p, openSide) ?? this.findPassTarget(p, openSide === 'left' ? 'right' : 'left');
+        const passPref: PassDistanceMode =
+          teamTactics.attackFormation === 'wide_attack' || teamTactics.overallStrategy === 'expansive'
+            ? 'long'
+            : 'short';
+        const support =
+          this.findPassTarget(p, openSide, passPref) ??
+          this.findPassTarget(p, openSide === 'left' ? 'right' : 'left', passPref);
 
-        // Tight Five rarely pass unless heavily wall-locked; Loose Forwards offload; #10/#12/#13 ship wide early; Wings finish!
-        const passThreshold = isTightFive
-          ? 0.46
-          : isLooseFwd
-          ? 0.34
-          : isWing
-          ? 0.40
-          : num === 10
-          ? 0.14
-          : 0.20;
-        const maxPopDist = isTightFive ? 7.5 : 26;
+        const tempoShift =
+          teamTactics.playingTempo === 'fast_offload'
+            ? -0.08
+            : teamTactics.playingTempo === 'controlled'
+            ? 0.08
+            : 0;
+        const passThreshold = Math.max(
+          0.08,
+          (isTightFive ? 0.46 : isLooseFwd ? 0.34 : isWing ? 0.40 : num === 10 ? 0.14 : 0.20) + tempoShift
+        );
+        const maxPopDist = isTightFive ? 8.0 : 28;
 
         if (support && centerPressure > passThreshold && support.pos.distanceTo(p.pos) <= maxPopDist) {
           const dir = support.pos.x < p.pos.x ? 'left' : 'right';
-          this.executePass(p, dir);
+          this.executePass(p, dir, passPref);
           return;
         }
-        if ((num === 10 || num === 12 || num === 15) && p.pos.z * attackDir > 10 && centerPressure > 0.34) {
-          this.executeTacticalKick(p, 'grubber');
+        if (
+          teamTactics.kickingStrategy !== 'minimal' &&
+          (num === 10 || num === 12 || num === 15) &&
+          p.pos.z * attackDir > 10 &&
+          centerPressure > 0.34
+        ) {
+          this.executeTacticalKick(p, Math.random() < 0.5 ? 'grubber' : 'chip');
           return;
         }
-        // Position-authentic combat skills when squared up (< 3.6m)
         if (p.actionTimer <= 0 && nearestDefDist < 3.6) {
           if (isForward) {
             p.actionTimer = 0.48;
@@ -1995,7 +3120,6 @@ export class RugbyEngine {
         targetX += p.pos.x > nearestDefX ? (isForward ? 1.8 : 5.8) : (isForward ? -1.8 : -5.8);
       }
 
-      // Drop goal attempt in pocket inside opponent 22m under heavy goal-line defence (#10 / #12)
       if (
         p.pos.z * attackDir > 30 &&
         Math.abs(p.pos.x) < 11 &&
@@ -2006,150 +3130,82 @@ export class RugbyEngine {
         return;
       }
 
-      const hasOpenSpace = nearestDefDist > 6.5;
-      const carrierPace = hasOpenSpace ? (isForward ? 1.08 : 1.26) : nearestDefDist < 2.8 ? 0.88 : 1.05;
-      if (p.actionTimer <= 0) {
-        p.pose = hasOpenSpace || isWing ? 'sprint' : 'run';
+      const hasOpenSpace = nearestDefDist > 5.8;
+      const inRedZone = Math.abs(p.pos.z - (p.teamSide === 'home' ? -50 : 50)) < 18;
+      const sprintingCarrier = hasOpenSpace || isWing || inRedZone || intel.urgency > 0;
+      const carrierPace = sprintingCarrier ? (isForward ? 1.15 : 1.32) : nearestDefDist < 2.8 ? 0.94 : 1.10;
+      if (p.actionTimer <= 0 || (p.pose === 'catch' && p.actionTimer <= 0.10)) {
+        p.pose = sprintingCarrier ? 'sprint' : 'run';
       }
-      _v2.set(THREE.MathUtils.clamp(targetX, -32.5, 32.5) - p.pos.x, 0, targetZ - p.pos.z).normalize();
-      p.vel.x = THREE.MathUtils.damp(p.vel.x, _v2.x * baseSpd * carrierPace * fatigueFactor, isForward ? 8 : 13, dt);
-      p.vel.z = THREE.MathUtils.damp(p.vel.z, _v2.z * baseSpd * carrierPace * fatigueFactor, isForward ? 8 : 13, dt);
+      _v2.set(THREE.MathUtils.clamp(targetX, -32.5, 32.5) - p.pos.x, 0, targetZ - p.pos.z);
+      if (_v2.lengthSq() > 0.0001) {
+        _v2.normalize();
+      } else {
+        _v2.set(0, 0, attackDir);
+      }
+      p.vel.x = THREE.MathUtils.damp(p.vel.x, _v2.x * baseSpd * carrierPace * fatigueFactor, isForward ? 9 : 14, dt);
+      p.vel.z = THREE.MathUtils.damp(p.vel.z, _v2.z * baseSpd * carrierPace * fatigueFactor, isForward ? 9 : 14, dt);
       const turned = dampAngle(p.facing, Math.atan2(p.vel.x, p.vel.z), 12, dt);
       p.facing = turned.angle;
       p.turnLean = THREE.MathUtils.damp(p.turnLean, THREE.MathUtils.clamp(turned.delta * 1.4, -0.35, 0.35), 10, dt);
-      p.stamina = Math.max(0, p.stamina - dt * (hasOpenSpace ? (isForward ? 9 : 6) : 3));
+      p.stamina = Math.max(0, p.stamina - dt * (sprintingCarrier ? (isForward ? 8.5 : 5.5) : 2.8));
       return;
     }
 
-    // AI Without Ball — Strict Position-Specific 15-a-Side Rugby Union Roles!
+    // 2. AI Without Ball — Strict Structure, Formations, Defensive Systems & Kick Coverage!
     const teamHasBall = this.ballOwner?.teamSide === p.teamSide || this.possessionSide === p.teamSide;
-    const teamTactics = p.teamSide === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
     let goalX = p.pos.x;
     let goalZ = p.pos.z;
     let forceSpeedMul: number | null = null;
 
     if (!this.ballOwner) {
-      // Loose ball / kick chase: designated kick chasers (#6, #7, #11, #14) & #15 deep cover / nearest player chase
-      const distToBall = p.pos.distanceTo(this.ballPos);
+      let predX = this.ballPos.x;
+      let predZ = this.ballPos.z;
+      if (this.ballPos.y > 0.55) {
+        const disc = Math.max(0, this.ballVel.y * this.ballVel.y + 2 * 9.81 * Math.max(0, this.ballPos.y - 0.5));
+        const tLand = THREE.MathUtils.clamp((this.ballVel.y + Math.sqrt(disc)) / 9.81, 0, 2.5);
+        predX = THREE.MathUtils.clamp(this.ballPos.x + this.ballVel.x * tLand, -33, 33);
+        predZ = THREE.MathUtils.clamp(this.ballPos.z + this.ballVel.z * tLand, -48, 48);
+      }
+
+      const distToPred = Math.hypot(p.pos.x - predX, p.pos.z - predZ);
       let closerTeammates = 0;
       for (const mate of this.players) {
         if (mate === p || mate.teamSide !== p.teamSide || !mate.isOnField || mate.redCarded || mate.yellowCardTimer > 0) continue;
-        if (mate.pos.distanceToSquared(this.ballPos) < distToBall * distToBall) closerTeammates++;
+        const md = (mate.pos.x - predX) ** 2 + (mate.pos.z - predZ) ** 2;
+        if (md < distToPred * distToPred) closerTeammates++;
       }
       const isKickChaser = num === 6 || num === 7 || num === 11 || num === 14 || num === 15;
-      if (closerTeammates < 2 || (this.isKickInFlight && isKickChaser && distToBall < 28)) {
-        goalX = this.ballPos.x;
-        goalZ = this.ballPos.z;
-        if (distToBall < 2.8 && this.ballPos.y > 1.2) {
-          forceSpeedMul = 0.45;
+      if (closerTeammates < 2 || (this.isKickInFlight && isKickChaser && distToPred < 28)) {
+        goalX = predX;
+        goalZ = predZ;
+        if (distToPred < 2.6 && this.ballPos.y > 1.4) {
+          forceSpeedMul = 0.42;
         } else if (this.isKickInFlight && isKickChaser) {
           forceSpeedMul = 1.24;
         }
       } else {
         const off = p.homeFormationOffset;
-        goalX = THREE.MathUtils.clamp(this.ballPos.x * 0.35 + off.x, -33, 33);
-        goalZ = THREE.MathUtils.clamp(this.ballPos.z - attackDir * (4.0 + off.y * 0.45), -49, 49);
+        goalX = THREE.MathUtils.clamp(predX * 0.35 + off.x, -33, 33);
+        goalZ = THREE.MathUtils.clamp(predZ - attackDir * (4.0 + off.y * 0.45), -49, 49);
       }
     } else if (teamHasBall && this.ballOwner) {
       const bo = this.ballOwner;
       const playActive = this.setPlayTimer > 0 && p.teamSide === this.possessionSide;
-      const spreadDir = bo.pos.x > 3 ? -1 : 1;
-
-      if (playActive && this.activeSetPlay === 'crash_ball') {
-        if (num === 12 || num === 8) {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + spreadDir * 3.5, -30, 30);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.4, -52, 52);
-          forceSpeedMul = 1.18;
-        } else if (num <= 5) {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + (num - 3) * 2.1, -31, 31);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.2, -52, 52);
-        } else {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + p.homeFormationOffset.x * 0.65, -32, 32);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 4.4, -52, 52);
-        }
-      } else if (playActive && this.activeSetPlay === 'miss_loop') {
-        if (num === 12) {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + spreadDir * 5.0, -31, 31);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.8, -52, 52);
-          forceSpeedMul = 1.15;
-        } else if (num === 13 || num === 15) {
-          const slot = num === 13 ? 13.0 : 20.0;
-          goalX = THREE.MathUtils.clamp(bo.pos.x + spreadDir * slot, -32, 32);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.2, -52, 52);
-          forceSpeedMul = 1.20;
-        } else if (num === 11 || num === 14) {
-          goalX = p.teamSide === 'home' ? (num === 11 ? -30 : 30) : (num === 11 ? 30 : -30);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.2, -52, 52);
-        } else {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + (num - 5) * 2.4, -31, 31);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.6, -52, 52);
-        }
-      } else if (playActive && this.activeSetPlay === 'wide_spin') {
-        if (num >= 10) {
-          const wideSlot = num === 10 ? 5.8 : num === 12 ? 12.2 : num === 13 ? 19.2 : num === 15 ? 25.5 : 30.5;
-          goalX = THREE.MathUtils.clamp(bo.pos.x + spreadDir * wideSlot, -32, 32);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.0, -52, 52);
-          forceSpeedMul = 1.22;
-        } else {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + (num - 4) * 2.4, -30, 30);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.4, -52, 52);
-        }
-      } else if (playActive && this.activeSetPlay === 'chip_chase') {
-        // Stay strictly ONSIDE behind ball carrier until ball is actually kicked!
-        if (num === 11 || num === 14 || num === 13 || num === 15) {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + (num === 11 ? -13 : num === 14 ? 13 : 6), -31, 31);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 1.4, -52, 52);
-          forceSpeedMul = 1.18;
-        } else {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + (num - 5) * 2.4, -31, 31);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.2, -52, 52);
-        }
-      } else if (num === 9) {
-        // #9 Scrum-half shadows closely on inside hip to clear every breakdown instantly
-        goalX = THREE.MathUtils.clamp(bo.pos.x + (bo.pos.x > 0 ? -1.9 : 1.9), -32, 32);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.3, -52, 52);
-      } else if (num <= 3) {
-        // #1, #2, #3 Front Row pod closely guards ruck/contact lane behind carrier
-        goalX = THREE.MathUtils.clamp(bo.pos.x + (num - 2) * 2.4, -31, 31);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.1, -52, 52);
-      } else if (num === 4 || num === 5) {
-        // #4, #5 Locks operate as second-wave forward pod either shoulder
-        goalX = THREE.MathUtils.clamp(bo.pos.x + (num === 4 ? -4.8 : 4.8), -31, 31);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.0, -52, 52);
-      } else if (num === 6 || num === 7) {
-        // #6 Blindside & #7 Openside Flankers run tight link/breakdown support hips
-        const flankSide = num === 6 ? -spreadDir * 3.6 : spreadDir * 3.8;
-        goalX = THREE.MathUtils.clamp(bo.pos.x + flankSide, -32, 32);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.2, -52, 52);
-      } else if (num === 8) {
-        // #8 Number Eight trails off carrier shoulder as heavy strike runner
-        goalX = THREE.MathUtils.clamp(bo.pos.x + spreadDir * 2.6, -31, 31);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 2.8, -52, 52);
-      } else if (num === 10) {
-        // #10 Fly-half holds first-receiver pocket ready to orchestrate
-        goalX = THREE.MathUtils.clamp(bo.pos.x + spreadDir * 6.5, -31, 31);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 3.3, -52, 52);
-      } else if (num === 12 || num === 13) {
-        // #12 Inside & #13 Outside Centres run staggered outside attack lines
-        const centreSlot = num === 12 ? 12.6 : 19.2;
-        goalX = THREE.MathUtils.clamp(bo.pos.x + spreadDir * centreSlot, -31.5, 31.5);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * (num === 12 ? 4.3 : 5.4), -52, 52);
-      } else if (num === 11 || num === 14) {
-        // #11 Left Wing & #14 Right Wing maintain full 5m touchline width
-        const wingX = num === 11 ? -29.5 : 29.5;
-        goalX = p.teamSide === 'home' ? wingX : -wingX;
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 4.0, -52, 52);
-      } else {
-        // #15 Fullback chimes behind outside channel / sweeps counter
-        goalX = THREE.MathUtils.clamp(bo.pos.x * 0.45 + spreadDir * 14.0, -31, 31);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 8.2, -52, 52);
-      }
+      const slot = this.getAttackSupportSlot(
+        p,
+        bo,
+        attackDir,
+        intel.effectiveFormation,
+        this.activeSetPlay,
+        playActive
+      );
+      goalX = slot.x;
+      goalZ = slot.z;
+      forceSpeedMul = slot.speedMul;
     } else if (this.ballOwner) {
-      // SOLID STRUCTURED RUGBY DEFENSE: Ball-relative dynamic positional wall + 2-man tackle pinch + #15 cover sweep!
       const bo = this.ballOwner;
       const distToCarrier = p.pos.distanceTo(bo.pos);
-      const carrierAheadOfLine = (p.pos.z - bo.pos.z) * attackDir > 1.8;
-
       let closerDefs = 0;
       for (const mate of this.players) {
         if (mate === p || mate.teamSide !== p.teamSide || !mate.isOnField || mate.redCarded || mate.yellowCardTimer > 0) continue;
@@ -2157,69 +3213,26 @@ export class RugbyEngine {
         if (mate.pos.distanceToSquared(bo.pos) < distToCarrier * distToCarrier) closerDefs++;
       }
 
-      const blitzOffset = teamTactics.defenseLineSpeed === 'blitz' ? 2.2 : teamTactics.defenseLineSpeed === 'drift' ? 3.8 : 3.0;
-      const lineZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * blitzOffset, -51, 51);
-      const isPrimaryTackler = closerDefs < 2 && distToCarrier < 11.5;
+      const defSlot = this.getDefenseSlot(
+        p,
+        bo,
+        intel.effectiveDefSystem,
+        attackDir,
+        closerDefs,
+        distToCarrier
+      );
+      goalX = defSlot.x;
+      goalZ = defSlot.z;
+      forceSpeedMul = defSlot.speedMul;
 
-      if (num === 15) {
-        // #15 Fullback sweeps deep backfield covering kicks & shoots up only on clean break or < 13m
-        goalX = THREE.MathUtils.clamp(bo.pos.x * 0.70, -26, 26);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 14.5, -54, 54);
-        if (distToCarrier < 12.8 || carrierAheadOfLine) {
-          goalX = THREE.MathUtils.clamp(bo.pos.x + bo.vel.x * 0.25, -34, 34);
-          goalZ = THREE.MathUtils.clamp(bo.pos.z + bo.vel.z * 0.25, -55, 55);
-          forceSpeedMul = 1.28;
-        }
-      } else if (isPrimaryTackler) {
-        // 2 nearest defenders shoot forward to chop tackle the ball carrier
-        goalX = THREE.MathUtils.clamp(bo.pos.x + bo.vel.x * 0.20, -34, 34);
-        goalZ = THREE.MathUtils.clamp(bo.pos.z + bo.vel.z * 0.20, -55, 55);
-        forceSpeedMul = distToCarrier > 4.5 ? 1.18 : distToCarrier >= 2.4 ? 0.84 : 1.15;
-        if (distToCarrier < 2.6 && p.actionTimer <= 0 && Math.random() < 0.28) {
-          p.actionTimer = 0.44;
-          p.actionDuration = 0.44;
-          p.pose = 'tackle';
-          _v3.set(goalX - p.pos.x, 0, goalZ - p.pos.z).normalize();
-          p.vel.copy(_v3).multiplyScalar(15.4);
-          p.facing = Math.atan2(p.vel.x, p.vel.z);
-          return;
-        }
-      } else {
-        // Ball-relative "Number-Up" Defensive Wall spanning tight pillars, blind/open flankers, midfield centres & wing edges
-        const openSideSign = bo.pos.x >= 0 ? -1 : 1;
-        if (num === 11 || num === 14) {
-          const edgeSign = (num === 11 ? -1 : 1) * (p.teamSide === 'home' ? 1 : -1);
-          goalX = THREE.MathUtils.clamp(bo.pos.x * 0.25 + edgeSign * 24.5, -32.5, 32.5);
-        } else if (num === 9) {
-          // #9 Scrum-half acts as defensive bootleg/pillar sweeper right behind the gain-line
-          goalX = THREE.MathUtils.clamp(bo.pos.x - openSideSign * 1.2, -32, 32);
-        } else if (num === 10 || num === 12 || num === 13) {
-          const midIdx = num === 10 ? 1 : num === 12 ? 2 : 3;
-          goalX = THREE.MathUtils.clamp(bo.pos.x + openSideSign * (4.5 + midIdx * 5.2), -32, 32);
-        } else if (num === 6 || num === 7) {
-          const flankX = num === 6 ? -openSideSign * 6.5 : openSideSign * 5.8;
-          goalX = THREE.MathUtils.clamp(bo.pos.x + flankX, -32, 32);
-        } else {
-          // #1, #2, #3, #4, #5, #8 Tight pillar wall anchored directly across the ball channel
-          const pillarOffsets: Record<number, number> = {
-            1: -5.2,
-            4: -2.6,
-            2: -0.6,
-            3: 0.6,
-            5: 2.6,
-            8: 5.2,
-          };
-          goalX = THREE.MathUtils.clamp(bo.pos.x + (pillarOffsets[num] ?? 0), -32, 32);
-        }
-
-        goalZ =
-          num <= 5 || num === 8
-            ? lineZ
-            : THREE.MathUtils.clamp(lineZ - attackDir * (num === 9 ? 2.6 : 0.9), -52, 52);
-        if (carrierAheadOfLine) {
-          goalZ = THREE.MathUtils.clamp(bo.pos.z - attackDir * 4.5, -53, 53);
-          forceSpeedMul = 1.18;
-        }
+      if (defSlot.shouldLunge && p.actionTimer <= 0 && Math.random() < 0.72) {
+        p.actionTimer = 0.48;
+        p.actionDuration = 0.48;
+        p.pose = 'tackle';
+        _v3.set(goalX - p.pos.x, 0, goalZ - p.pos.z).normalize();
+        p.vel.copy(_v3).multiplyScalar(14.8);
+        p.facing = Math.atan2(p.vel.x, p.vel.z);
+        return;
       }
     }
 
@@ -2255,11 +3268,18 @@ export class RugbyEngine {
     }
   }
 
-  private findPassTarget(passer: SimPlayer, dir: 'left' | 'right'): SimPlayer | null {
+  private findPassTarget(
+    passer: SimPlayer,
+    dir: 'left' | 'right',
+    distanceMode: PassDistanceMode = this.passDistanceMode
+  ): SimPlayer | null {
     const dirSign = passer.teamSide === 'home' ? (dir === 'left' ? -1 : 1) : (dir === 'left' ? 1 : -1);
     const attackDir = passer.teamSide === 'home' ? -1 : 1;
-    let best: SimPlayer | null = null;
-    let bestUtility = -Infinity;
+    const isLong = distanceMode === 'long';
+    let bestInBand: SimPlayer | null = null;
+    let bestInBandUtil = -Infinity;
+    let bestAny: SimPlayer | null = null;
+    let bestAnyUtil = -Infinity;
 
     for (const mate of this.players) {
       if (mate === passer || mate.teamSide !== passer.teamSide || !mate.isOnField || mate.redCarded || mate.yellowCardTimer > 0) {
@@ -2267,36 +3287,61 @@ export class RugbyEngine {
       }
       const dx = mate.pos.x - passer.pos.x;
       const dz = (mate.pos.z - passer.pos.z) * attackDir;
-      // Strict flat/backward Rugby Union pass eligibility & directional check
-      if (dx * dirSign > 0.6 && dz <= 1.6) {
+      // Legal Rugby Union lateral/backward pass arc
+      if (dx * dirSign > 0.5 && dz <= 1.6) {
         const d = Math.hypot(dx, dz);
-        if (d < 1.4 || d > 28) continue;
-        // Prefer wide receivers in space + bonus if running miss_loop skip pass to #13/#15
+        if (d < 1.3 || d > 31) continue;
+
         let nearestOpp = 14;
         for (const opp of this.players) {
           if (opp.teamSide === passer.teamSide || !opp.isOnField) continue;
           const od = opp.pos.distanceTo(mate.pos);
           if (od < nearestOpp) nearestOpp = od;
         }
-        const skipBonus =
-          this.activeSetPlay === 'miss_loop' &&
-          (mate.profile.positionNumber === 13 || mate.profile.positionNumber === 15)
+
+        const pos = mate.profile.positionNumber;
+        const setPlayBonus =
+          (this.activeSetPlay === 'miss_loop' || this.activeSetPlay === 'miss_pass') && (pos === 13 || pos === 15)
             ? 8
+            : this.activeSetPlay === 'overlap_attack' && (pos === 15 || pos === 11 || pos === 14)
+            ? 9
+            : (this.activeSetPlay === 'switch_pass' || this.activeSetPlay === 'inside_pass') && d < 9.0
+            ? 7
             : 0;
-        const utility = nearestOpp * 1.4 - d * 0.45 + skipBonus;
-        if (utility > bestUtility) {
-          bestUtility = utility;
-          best = mate;
+
+        const distPrefScore = isLong
+          ? d >= 8.2
+            ? d * 0.45
+            : -10
+          : d <= 10.2
+          ? (10.5 - d) * 0.85
+          : -d * 0.6;
+
+        const utility = nearestOpp * 1.2 + distPrefScore + setPlayBonus;
+        if (utility > bestAnyUtil) {
+          bestAnyUtil = utility;
+          bestAny = mate;
+        }
+
+        const inPreferredBand = isLong ? d >= 7.8 : d <= 11.2;
+        if (inPreferredBand && utility > bestInBandUtil) {
+          bestInBandUtil = utility;
+          bestInBand = mate;
         }
       }
     }
-    return best;
+    return bestInBand ?? bestAny;
   }
 
-  private executePass(passer: SimPlayer, dir: 'left' | 'right'): void {
-    const target = this.findPassTarget(passer, dir);
+  private executePass(
+    passer: SimPlayer,
+    dir: 'left' | 'right',
+    distanceMode: PassDistanceMode = this.passDistanceMode
+  ): void {
+    const target = this.findPassTarget(passer, dir, distanceMode);
     const attackDir = passer.teamSide === 'home' ? -1 : 1;
     const dirSign = passer.teamSide === 'home' ? (dir === 'left' ? -1 : 1) : (dir === 'left' ? 1 : -1);
+    const isLong = distanceMode === 'long';
 
     passer.pose = 'pass';
     passer.actionTimer = 0.28;
@@ -2311,9 +3356,9 @@ export class RugbyEngine {
 
     if (target) {
       const dist = passer.pos.distanceTo(target.pos);
-      const flightTime = THREE.MathUtils.clamp(dist / 22, 0.16, 0.55);
+      const passSpd = isLong ? 27 : 23;
+      const flightTime = THREE.MathUtils.clamp(dist / passSpd, 0.15, isLong ? 0.68 : 0.42);
       const aimX = target.pos.x + target.vel.x * flightTime * 0.55;
-      // Ensure pass lands cleanly behind passer's plane so legal Rugby Union backward pass holds!
       const rawZ = target.pos.z + target.vel.z * flightTime * 0.3;
       const legalZ =
         passer.teamSide === 'home'
@@ -2321,21 +3366,25 @@ export class RugbyEngine {
           : Math.min(rawZ, passer.pos.z - 0.55);
       this.ballVel.set(
         (aimX - this.ballPos.x) / flightTime,
-        0.5 * 9.81 * flightTime + 0.2,
+        0.5 * 9.81 * flightTime + (isLong ? 0.28 : 0.14),
         (legalZ - this.ballPos.z) / flightTime
       );
       if (passer.teamSide === 'home') {
         this.controlledPlayer = target;
       }
     } else {
-      this.ballVel.set(dirSign * 15, 3.2, -attackDir * 2.5);
+      this.ballVel.set(dirSign * (isLong ? 20 : 12.5), isLong ? 3.8 : 2.6, -attackDir * (isLong ? 3.5 : 1.8));
     }
 
     this.audio.playPass();
-    this.commentaryText = `${passer.profile.name} (#${passer.profile.positionNumber}) fires a crisp pass ${dir}.`;
+    this.commentaryText = `${passer.profile.name} (#${passer.profile.positionNumber}) fires a ${isLong ? 'long skip' : 'short crisp'} pass ${dir}.`;
   }
 
-  private executeTacticalKick(kicker: SimPlayer, type: 'punt' | 'grubber', aimForTouch = false): void {
+  private executeTacticalKick(
+    kicker: SimPlayer,
+    type: 'punt' | 'grubber' | 'chip' | 'cross_field',
+    aimForTouch = false
+  ): void {
     const attackDir = kicker.teamSide === 'home' ? -1 : 1;
     kicker.pose = 'kick';
     kicker.actionTimer = 0.45;
@@ -2343,21 +3392,44 @@ export class RugbyEngine {
     this.ballOwner = null;
     this.passSourcePlayer = kicker;
     this.isKickInFlight = true;
+    this.kickoffInFlight = false;
     this.isPassInFlight = false;
     this.passGraceTimer = 0.4;
     this.passSourceTeam = kicker.teamSide;
 
-    if (type === 'punt') {
+    if (type === 'cross_field') {
+      // Spot widest opposite wing & launch diagonal cross-field kick to their pocket!
+      const mates = this.getTeamPlayers(kicker.teamSide);
+      const wingA = mates.find((m) => m.profile.positionNumber === 11);
+      const wingB = mates.find((m) => m.profile.positionNumber === 14);
+      const farWing =
+        wingA && wingB
+          ? Math.abs(wingA.pos.x - kicker.pos.x) >= Math.abs(wingB.pos.x - kicker.pos.x)
+            ? wingA
+            : wingB
+          : wingA ?? wingB;
+      const tgtX = farWing ? THREE.MathUtils.clamp(farWing.pos.x, -30, 30) : kicker.pos.x >= 0 ? -27 : 27;
+      const tgtZ = THREE.MathUtils.clamp(kicker.pos.z + attackDir * 17, -46, 46);
+      const ft = 1.65;
+      this.ballVel.set((tgtX - kicker.pos.x) / ft, 0.5 * 9.81 * ft + 2.4, (tgtZ - kicker.pos.z) / ft);
+      this.commentaryText = `${kicker.profile.name} threads a pinpoint cross-field kick toward the wide touchline!`;
+    } else if (type === 'chip') {
+      const vx = kicker.vel.x * 0.4 + (Math.random() - 0.5) * 1.6;
+      this.ballVel.set(vx, 8.8, attackDir * 9.6);
+      this.commentaryText = `${kicker.profile.name} chips delicately over the rushing blitz defence!`;
+    } else if (type === 'punt') {
       const kickSkill = kicker.profile.attributes.kicking / 100;
-      const power = 20 + kickSkill * 8;
-      // Aim toward touchline when clearing or near sideline so real Lineouts occur!
+      const isLow = this.kickHeightMode === 'low';
+      const power = (isLow ? 19.5 : 17.0) + kickSkill * 6.5;
       const nearTouch = aimForTouch || Math.abs(kicker.pos.x) > 16;
       const targetTouchX = kicker.pos.x >= 0 ? 37 : -37;
-      const vx = nearTouch ? (targetTouchX - kicker.pos.x) * 0.72 : (kicker.pos.x > 0 ? 5.5 : -5.5);
-      this.ballVel.set(vx, 12.2, attackDir * (nearTouch ? power * 0.85 : power));
+      const vx = nearTouch ? (targetTouchX - kicker.pos.x) * 0.72 : (kicker.pos.x > 0 ? 5.0 : -5.0);
+      const vy = isLow ? 8.2 : 13.6;
+      const zVel = attackDir * (nearTouch ? power * 0.85 : power * (isLow ? 1.05 : 0.76));
+      this.ballVel.set(vx, vy, zVel);
       this.commentaryText = nearTouch
         ? `${kicker.profile.name} (#${kicker.profile.positionNumber}) clears toward the touchline!`
-        : `${kicker.profile.name} (#${kicker.profile.positionNumber}) drives a booming tactical punt downfield!`;
+        : `${kicker.profile.name} (#${kicker.profile.positionNumber}) drives a ${isLow ? 'low torpedo' : 'high bomb'} punt downfield!`;
     } else {
       this.ballVel.set((Math.random() - 0.5) * 3, 4.0, attackDir * 15.5);
       this.commentaryText = `${kicker.profile.name} threads a clever grubber kick behind the defensive line!`;
@@ -2418,9 +3490,12 @@ export class RugbyEngine {
 
   private executeTackle(carrier: SimPlayer, tackler: SimPlayer): void {
     this.ballOwner = null;
-    this.hitstopTimer = 0.055; // Crisp 55ms impact hitstop
-    this.cameraShake = 0.55;
-    this.audio.playTackleImpact(0.92);
+    this.awaitingTouchTarget = false;
+    this.hitstopTimer = 0.065; // Crisp impact hitstop so every big hit reads clearly
+    this.cameraShake = 0.62;
+    this.tackleExcitement = 1.0;
+    this.audio.playTackleImpact(0.95);
+    this.audio.playCrowdReaction('oooh');
 
     if (tackler.teamSide === 'home') this.stats.homeTackles++;
     else this.stats.awayTackles++;
@@ -2428,18 +3503,13 @@ export class RugbyEngine {
       this.onTrainingEvent?.(20, 'Dominant Tackle');
     }
 
-    carrier.actionTimer = 0;
-    tackler.actionTimer = 0;
-    carrier.pose = 'tackled_ground';
-    tackler.pose = 'tackled_ground';
-    carrier.vel.set(0, 0, 0);
-    tackler.vel.set(0, 0, 0);
-
     // Tackled inside own in-goal area -> 5-metre Scrum to attacking team (no illegal in-goal ruck)
     const inOwnInGoal =
       (carrier.teamSide === 'home' && carrier.pos.z >= 50) ||
       (carrier.teamSide === 'away' && carrier.pos.z <= -50);
     if (inOwnInGoal) {
+      carrier.vel.set(0, 0, 0);
+      tackler.vel.set(0, 0, 0);
       const fiveMetreZ = carrier.teamSide === 'home' ? 45 : -45;
       this.awardScrum(
         tackler.teamSide,
@@ -2449,65 +3519,195 @@ export class RugbyEngine {
       return;
     }
 
+    // Orient tackler directly driving into carrier & wrap around carrier's torso/hips
+    const dx = carrier.pos.x - tackler.pos.x;
+    const dz = carrier.pos.z - tackler.pos.z;
+    if (dx * dx + dz * dz > 0.001) {
+      tackler.facing = Math.atan2(dx, dz);
+    }
+    tackler.pos.set(
+      THREE.MathUtils.clamp(carrier.pos.x - Math.sin(tackler.facing) * 0.85, -34, 34),
+      0,
+      THREE.MathUtils.clamp(carrier.pos.z - Math.cos(tackler.facing) * 0.85, -55, 55)
+    );
+    tackler.rig.root.position.copy(tackler.pos);
+    tackler.rig.root.rotation.y = tackler.facing;
+
+    carrier.actionTimer = 0;
+    tackler.actionTimer = 0.45;
+    tackler.actionDuration = 0.45;
+    carrier.pose = 'tackled_ground';
+    tackler.pose = 'tackle';
+    carrier.vel.set(Math.sin(tackler.facing) * 2.2, 0, Math.cos(tackler.facing) * 2.2);
+    tackler.vel.set(Math.sin(tackler.facing) * 2.6, 0, Math.cos(tackler.facing) * 2.6);
+
+    this.ruckCarrier = carrier;
+    this.tacklerActive = tackler;
     this.possessionSide = carrier.teamSide;
     this.ruckOrigin.copy(carrier.pos);
     this.ballPos.set(carrier.pos.x, 0.22, carrier.pos.z);
 
     this.phase = 'TACKLE_GROUND';
-    this.phaseTimer = 0.28;
-    this.commentaryText = `Big hit by ${tackler.profile.name} on ${carrier.profile.name}! Ruck forming.`;
+    this.phaseTimer = 0.95;
+    this.commentaryText = `Big wrap tackle by ${tackler.profile.name} drops ${carrier.profile.name} onto the turf!`;
   }
 
   private updateTackleGround(dt: number): void {
     this.phaseTimer -= dt;
-    for (const p of this.players) {
-      if (!p.isOnField || p.redCarded || p.yellowCardTimer > 0) continue;
-      if (p.pose === 'tackled_ground') {
-        p.animPhase += dt * 4;
-        animatePlayerPose(p.rig, 'tackled_ground', p.animPhase, false, 0.2);
+    const carrier = this.ruckCarrier;
+    const tackler = this.tacklerActive;
+
+    if (carrier && carrier.isOnField) {
+      carrier.vel.multiplyScalar(Math.exp(-8 * dt));
+      carrier.pos.x = THREE.MathUtils.clamp(carrier.pos.x + carrier.vel.x * dt, -34, 34);
+      carrier.pos.z = THREE.MathUtils.clamp(carrier.pos.z + carrier.vel.z * dt, -55, 55);
+      carrier.pose = 'tackled_ground';
+      carrier.rig.root.position.copy(carrier.pos);
+      carrier.rig.root.rotation.y = carrier.facing;
+      carrier.animPhase += dt * 2.2;
+      animatePlayerPose(carrier.rig, 'tackled_ground', carrier.animPhase, false, 0.1);
+      this.ruckOrigin.copy(carrier.pos);
+      this.ballPos.set(carrier.pos.x, 0.22, carrier.pos.z);
+    }
+
+    if (tackler && tackler.isOnField) {
+      tackler.vel.multiplyScalar(Math.exp(-7 * dt));
+      tackler.pos.x = THREE.MathUtils.clamp(tackler.pos.x + tackler.vel.x * dt, -34, 34);
+      tackler.pos.z = THREE.MathUtils.clamp(tackler.pos.z + tackler.vel.z * dt, -55, 55);
+      tackler.rig.root.position.copy(tackler.pos);
+      tackler.rig.root.rotation.y = tackler.facing;
+      // First 0.45s: tackler visibly completes wrap tackle; final 0.50s: tackler hits grass beside carrier
+      tackler.pose = this.phaseTimer > 0.50 ? 'tackle' : 'tackled_ground';
+      tackler.animPhase += dt * 3;
+      animatePlayerPose(tackler.rig, tackler.pose, tackler.animPhase, false, 0.2);
+    }
+
+    if (this.phaseTimer <= 0) {
+      const targetCarrier =
+        carrier ??
+        this.getTeamPlayers(this.possessionSide === 'away' ? 'away' : 'home')
+          .sort((a, b) => a.pos.distanceToSquared(this.ruckOrigin) - b.pos.distanceToSquared(this.ruckOrigin))[0];
+      if (targetCarrier) {
+        this.setupRuck(targetCarrier);
+      } else {
+        this.tacklerActive = null;
+        this.ruckCarrier = null;
+        this.phase = 'OPEN_PLAY';
       }
     }
-    if (this.phaseTimer <= 0) {
-      // Transition cleanly into Rugby Union Ruck
-      const carrier = this.getTeamPlayers(this.possessionSide === 'away' ? 'away' : 'home')
-        .sort((a, b) => a.pos.distanceToSquared(this.ruckOrigin) - b.pos.distanceToSquared(this.ruckOrigin))[0];
-      if (carrier) {
-        this.setupRuck(carrier);
-      } else {
-        this.phase = 'OPEN_PLAY';
+  }
+
+  private resetAllSetPiecePoses(): void {
+    this.offsideLineMesh.visible = false;
+    for (const p of this.players) {
+      p.actionTimer = 0;
+      p.actionDuration = 0;
+      if (
+        p.pose === 'ruck_bind' ||
+        p.pose === 'scrum_bind' ||
+        p.pose === 'tackled_ground' ||
+        p.pose === 'tackle' ||
+        p.pose === 'lineout_jump' ||
+        p.pose === 'lineout_throw'
+      ) {
+        p.pose = 'idle';
       }
     }
   }
 
   private setupRuck(tackledPlayer: SimPlayer): void {
     this.phase = 'RUCK';
-    this.phaseTimer = 1.65;
+    this.phaseTimer = 1.6;
     this.phaseCount++;
-    this.ruckOrigin.copy(tackledPlayer.pos);
-    this.ruckControl = tackledPlayer.teamSide === 'home' ? 0.35 : -0.35;
+    this.ruckCarrier = tackledPlayer;
+    this.rollAwayPlayer = this.tacklerActive;
+    this.rollAwayTimer = this.tacklerActive ? 0.55 : 0;
+    this.tacklerActive = null;
+    this.ruckHomeContestedTimer = 0;
+    this.ruckOrigin.set(
+      THREE.MathUtils.clamp(tackledPlayer.pos.x, -31.5, 31.5),
+      0,
+      THREE.MathUtils.clamp(tackledPlayer.pos.z, -48.5, 48.5)
+    );
+    tackledPlayer.pos.copy(this.ruckOrigin);
+    tackledPlayer.vel.set(0, 0, 0);
+    tackledPlayer.actionTimer = 0;
+    tackledPlayer.actionDuration = 0;
+    tackledPlayer.facing = tackledPlayer.teamSide === 'home' ? Math.PI : 0;
+    this.ruckControl = tackledPlayer.teamSide === 'home' ? 0.32 : -0.32;
     this.ruckWinner = tackledPlayer.teamSide;
     this.ruckPenaltyChecked = false;
 
-    // Show offside line at ruck hindmost foot
+    const possBackSign = tackledPlayer.teamSide === 'home' ? 1 : -1;
+    this.ballPos.set(this.ruckOrigin.x, 0.21, this.ruckOrigin.z + possBackSign * 0.62);
+
+    // Highlight Home #9 (on attack) or nearest Home jackal forward (on defence) during ruck
+    if (tackledPlayer.teamSide === 'home') {
+      this.controlledPlayer =
+        this.getTeamPlayers('home').find((p) => p.profile.positionNumber === 9) ??
+        this.controlledPlayer;
+    } else {
+      const jackal = this.getTeamPlayers('home')
+        .filter((p) => p.profile.group === 'forward')
+        .sort((a, b) => a.pos.distanceToSquared(this.ruckOrigin) - b.pos.distanceToSquared(this.ruckOrigin))[0];
+      if (jackal) this.controlledPlayer = jackal;
+    }
+
+    // Show offside line at ruck center
     this.offsideLineMesh.visible = true;
     this.offsideLineMesh.position.z = this.ruckOrigin.z;
-    this.commentaryText = `Phase ${this.phaseCount} breakdown! Flankers and tight five race into the ruck.`;
+    this.commentaryText = `Phase ${this.phaseCount} breakdown! Carrier presents ball on the grass as flankers hit the ruck.`;
     this.emitHud();
   }
 
   private updateRuck(dt: number): void {
     this.phaseTimer -= dt;
+    if (this.rollAwayTimer > 0) {
+      this.rollAwayTimer = Math.max(0, this.rollAwayTimer - dt);
+    }
+    if (this.ruckHomeContestedTimer > 0) {
+      this.ruckHomeContestedTimer = Math.max(0, this.ruckHomeContestedTimer - dt);
+    }
+
     const possSide = this.possessionSide === 'away' ? 'away' : 'home';
     const defSide: 'home' | 'away' = possSide === 'home' ? 'away' : 'home';
+    const surgeZ = -this.ruckControl * 0.48; // +1 (home dominance) drives pack toward -Z (home attack)
 
-    // Real breakdown: Flankers (#6, #7) & nearest forwards (#8, #2, #4, #5, #1, #3) race into ruck; backs & remaining forwards set shape!
+    // Tackler rolls cleanly away laterally toward their onside side for the first 0.55s instead of morphing inside ruck
+    if (this.rollAwayPlayer && this.rollAwayPlayer.isOnField && this.rollAwayTimer > 0) {
+      const ra = this.rollAwayPlayer;
+      const rollSide = ra.pos.x >= this.ruckOrigin.x ? 1 : -1;
+      const onsideSign = ra.teamSide === 'home' ? 1 : -1;
+      const targetRx = THREE.MathUtils.clamp(this.ruckOrigin.x + rollSide * 1.95, -33, 33);
+      const targetRz = THREE.MathUtils.clamp(this.ruckOrigin.z + onsideSign * 1.65, -52, 52);
+      ra.pos.x = THREE.MathUtils.damp(ra.pos.x, targetRx, 8, dt);
+      ra.pos.z = THREE.MathUtils.damp(ra.pos.z, targetRz, 8, dt);
+      ra.facing = ra.teamSide === 'home' ? Math.PI : 0;
+      ra.pose = this.rollAwayTimer > 0.22 ? 'tackled_ground' : 'run';
+      ra.rig.root.position.copy(ra.pos);
+      ra.rig.root.rotation.y = ra.facing;
+      ra.animPhase += dt * 4;
+      animatePlayerPose(ra.rig, ra.pose, ra.animPhase, false, 0.35);
+    }
+
+    // Real breakdown: Flankers (#6, #7) & nearest forwards race over the tackled carrier cleanly (offset ±1.28m)
     const ruckRoleWeight = (posNum: number) =>
-      posNum === 6 || posNum === 7 ? 0.42 : posNum <= 8 ? 0.65 : 2.2;
+      posNum === 6 || posNum === 7 ? 0.42 : posNum <= 8 ? 0.65 : 2.4;
 
     const boundSet = new Set<SimPlayer>();
+    if (this.ruckCarrier) boundSet.add(this.ruckCarrier);
+    if (this.rollAwayPlayer && this.rollAwayTimer > 0) boundSet.add(this.rollAwayPlayer);
+
     const bindBreakdown = (side: 'home' | 'away', offsetZ: number) => {
       const list = this.getTeamPlayers(side)
-        .filter((p) => p.profile.positionNumber !== 9 && p.profile.positionNumber !== 10 && p.profile.positionNumber !== 15)
+        .filter(
+          (p) =>
+            p !== this.ruckCarrier &&
+            !(p === this.rollAwayPlayer && this.rollAwayTimer > 0) &&
+            p.profile.positionNumber !== 9 &&
+            p.profile.positionNumber !== 10 &&
+            p.profile.positionNumber !== 15
+        )
         .sort((a, b) => {
           const da = a.pos.distanceToSquared(this.ruckOrigin) * ruckRoleWeight(a.profile.positionNumber);
           const db = b.pos.distanceToSquared(this.ruckOrigin) * ruckRoleWeight(b.profile.positionNumber);
@@ -2516,104 +3716,220 @@ export class RugbyEngine {
         .slice(0, 3);
       list.forEach((p, idx) => {
         boundSet.add(p);
-        const tx = this.ruckOrigin.x + (idx === 0 ? 0 : idx === 1 ? -0.78 : 0.78);
-        const tz = this.ruckOrigin.z + offsetZ;
+        const tx = THREE.MathUtils.clamp(
+          this.ruckOrigin.x + (idx === 0 ? 0 : idx === 1 ? -0.92 : 0.92),
+          -33,
+          33
+        );
+        const tz = THREE.MathUtils.clamp(this.ruckOrigin.z + offsetZ + surgeZ, -51, 51);
+        const arrivalDist = Math.hypot(tx - p.pos.x, tz - p.pos.z);
         p.pos.x = THREE.MathUtils.damp(p.pos.x, tx, 10, dt);
         p.pos.z = THREE.MathUtils.damp(p.pos.z, tz, 10, dt);
+        p.vel.set(0, 0, 0);
         p.facing = side === 'home' ? Math.PI : 0;
-        p.pose = 'ruck_bind';
+        p.pose = arrivalDist > 1.35 ? 'run' : 'ruck_bind';
         p.rig.root.position.copy(p.pos);
         p.rig.root.rotation.y = p.facing;
-        animatePlayerPose(p.rig, 'ruck_bind', this.totalElapsed * 6, false, 0.7);
+        p.animPhase += dt * (p.pose === 'run' ? 9.5 : 7.2);
+        animatePlayerPose(p.rig, p.pose, p.animPhase + idx * 0.7, false, p.pose === 'run' ? 0.75 : 0.85);
       });
     };
 
-    bindBreakdown('home', 0.85);
-    bindBreakdown('away', -0.85);
+    bindBreakdown('home', 1.28);
+    bindBreakdown('away', -1.28);
 
-    // Organize ALL remaining 24 players cleanly according to position during the breakdown!
+    // Keep the tackled carrier lying grounded presenting the ball cleanly on their team side
+    const possBackSign = possSide === 'home' ? 1 : -1;
+    this.ballPos.set(
+      this.ruckOrigin.x,
+      0.21,
+      THREE.MathUtils.clamp(this.ruckOrigin.z + possBackSign * 0.62 + surgeZ * 0.35, -52, 52)
+    );
+    this.offsideLineMesh.position.z = this.ruckOrigin.z + surgeZ;
+
+    if (this.ruckCarrier && this.ruckCarrier.isOnField) {
+      this.ruckCarrier.pos.copy(this.ruckOrigin);
+      this.ruckCarrier.vel.set(0, 0, 0);
+      this.ruckCarrier.pose = 'tackled_ground';
+      this.ruckCarrier.facing = this.ruckCarrier.teamSide === 'home' ? Math.PI : 0;
+      this.ruckCarrier.rig.root.position.copy(this.ruckCarrier.pos);
+      this.ruckCarrier.rig.root.rotation.y = this.ruckCarrier.facing;
+      animatePlayerPose(this.ruckCarrier.rig, 'tackled_ground', this.totalElapsed * 2, false, 0.1);
+    }
+
+    // Organize ALL remaining players cleanly according to position & active Formation / Defence during breakdown!
+    const possIntel = possSide === 'home' ? this.homeIntel : this.awayIntel;
+    const defIntel = defSide === 'home' ? this.homeIntel : this.awayIntel;
+    const possTactics = possSide === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
+    const defTactics = defSide === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
     const openSideSign = this.ruckOrigin.x > 4 ? -1 : 1;
+
     const alignNonRuckPlayers = (side: 'home' | 'away') => {
       const isAttack = side === possSide;
       const backSign = side === 'home' ? 1 : -1;
+      const attForm = possIntel.effectiveFormation;
+      const defSys = defIntel.effectiveDefSystem;
+
       for (const p of this.getTeamPlayers(side)) {
         if (boundSet.has(p)) continue;
         const num = p.profile.positionNumber;
         let tx = p.pos.x;
         let tz = p.pos.z;
 
-        if (num === 9) {
-          tx = this.ruckOrigin.x;
-          tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (isAttack ? 2.0 : 2.8), -52, 52);
-        } else if (num === 10) {
-          tx = THREE.MathUtils.clamp(this.ruckOrigin.x + openSideSign * 7.8, -29, 29);
-          tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (isAttack ? 4.2 : 1.6), -52, 52);
-        } else if (num === 12 || num === 13) {
-          const offset = num === 12 ? 14.0 : 20.5;
-          tx = THREE.MathUtils.clamp(this.ruckOrigin.x + openSideSign * offset, -30, 30);
-          tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (isAttack ? (num === 12 ? 5.2 : 6.2) : 1.6), -52, 52);
-        } else if (num === 11 || num === 14) {
-          const wingX = (num === 11 ? -29.5 : 29.5) * (side === 'home' ? 1 : -1);
-          tx = wingX;
-          tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (isAttack ? 4.6 : 1.6), -52, 52);
-        } else if (num === 15) {
-          tx = THREE.MathUtils.clamp(this.ruckOrigin.x * 0.65, -26, 26);
-          tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (isAttack ? 9.5 : 14.5), -54, 54);
+        if (isAttack) {
+          if (num === 9) {
+            tx = this.ruckOrigin.x;
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * 1.75 + surgeZ, -52, 52);
+          } else if (num === 10) {
+            const width10 = attForm === 'wide_attack' ? 8.8 : attForm === 'forward_heavy' ? 6.0 : 7.5;
+            tx = THREE.MathUtils.clamp(this.ruckOrigin.x + openSideSign * width10, -29, 29);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * 4.2 + surgeZ, -52, 52);
+          } else if (num === 12 || num === 13) {
+            const cOff =
+              attForm === 'wide_attack'
+                ? num === 12 ? 15.2 : 22.8
+                : attForm === 'forward_heavy'
+                ? num === 12 ? 11.2 : 17.5
+                : num === 12 ? 13.5 : 20.5;
+            tx = THREE.MathUtils.clamp(this.ruckOrigin.x + openSideSign * cOff, -30, 30);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (num === 12 ? 5.2 : 6.4) + surgeZ, -52, 52);
+          } else if (num === 11 || num === 14) {
+            const wingEdge = attForm === 'wide_attack' ? 31.2 : attForm === 'forward_heavy' ? 24.5 : 29.0;
+            tx = (num === 11 ? -wingEdge : wingEdge) * (side === 'home' ? 1 : -1);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * 4.8 + surgeZ, -52, 52);
+          } else if (num === 15) {
+            tx = THREE.MathUtils.clamp(this.ruckOrigin.x * 0.65, -26, 26);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * 9.8, -54, 54);
+          } else {
+            // Attacking forwards fan into structured 1-3-3-1 / 2-4-2 / forward_heavy pods!
+            const podSlot = this.getFormationOffset(num, attForm);
+            tx = THREE.MathUtils.clamp(this.ruckOrigin.x + podSlot.x * 0.65, -31, 31);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (2.3 + podSlot.y * 0.28) + surgeZ, -52, 52);
+          }
         } else {
-          // Guard / pillar forwards fan tightly beside the ruck
-          const guardSlot = num <= 3 ? (num - 2) * 3.2 : (num - 5.5) * 2.8;
-          tx = THREE.MathUtils.clamp(this.ruckOrigin.x + guardSlot, -32, 32);
-          tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (isAttack ? 2.8 : 1.5), -52, 52);
+          // Defending players organize cleanly along the offside line matching active DefensiveSystem!
+          const lineDepth =
+            defSys === 'blitz' ? 1.35 : defSys === 'goal_line' ? 1.15 : defSys === 'drift' ? 2.1 : 1.75;
+          if (num === 9) {
+            // #9 tracks ruck base & short side
+            tx = THREE.MathUtils.clamp(this.ruckOrigin.x - openSideSign * (defSys === 'short_side' ? 3.2 : 1.8), -32, 32);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * 2.2 + surgeZ, -52, 52);
+          } else if (num === 15) {
+            // #15 holds kick coverage pendulum behind defensive line
+            const pendDepth = defSys === 'goal_line' ? 6.5 : 14.5;
+            tx = THREE.MathUtils.clamp(this.ruckOrigin.x * 0.5, -25, 25);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * pendDepth, -54, 54);
+          } else if (num >= 10 && num <= 14) {
+            const slotScale = defSys === 'goal_line' ? 0.72 : defSys === 'short_side' ? 0.85 : 1.0;
+            const dOff =
+              num === 10
+                ? 7.5
+                : num === 12
+                ? 13.8
+                : num === 13
+                ? 20.4
+                : num === 11
+                ? -26.5
+                : 26.5;
+            const driftExtra =
+              defSys === 'drift' || defSys === 'umbrella' ? (num === 13 || num === 14 ? 0.8 : 0.25) : 0;
+            tx =
+              num === 11 || num === 14
+                ? THREE.MathUtils.clamp(dOff * (side === 'home' ? 1 : -1) * slotScale, -31.5, 31.5)
+                : THREE.MathUtils.clamp(this.ruckOrigin.x + openSideSign * dOff * slotScale, -30, 30);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * (lineDepth + driftExtra) + surgeZ, -52, 52);
+          } else {
+            // Defending pillar/guard forwards lock inside channels beside breakdown
+            const guardSlot =
+              defSys === 'short_side' && (num === 6 || num === 7)
+                ? -openSideSign * 4.2
+                : num <= 3
+                ? (num - 2) * 3.1
+                : (num - 5.5) * 2.8;
+            tx = THREE.MathUtils.clamp(this.ruckOrigin.x + guardSlot, -32, 32);
+            tz = THREE.MathUtils.clamp(this.ruckOrigin.z + backSign * lineDepth + surgeZ, -52, 52);
+          }
         }
 
         const moveDist = Math.hypot(tx - p.pos.x, tz - p.pos.z);
-        p.pos.x = THREE.MathUtils.damp(p.pos.x, tx, 6.5, dt);
-        p.pos.z = THREE.MathUtils.damp(p.pos.z, tz, 6.5, dt);
+        p.pos.x = THREE.MathUtils.damp(p.pos.x, tx, 6.8, dt);
+        p.pos.z = THREE.MathUtils.damp(p.pos.z, tz, 6.8, dt);
+        p.vel.set(0, 0, 0);
         p.facing = dampAngle(p.facing, side === 'home' ? Math.PI : 0, 10, dt).angle;
+        p.pose = moveDist > 0.65 ? 'run' : 'idle';
         p.rig.root.position.copy(p.pos);
         p.rig.root.rotation.y = p.facing;
-        p.animPhase += dt * (moveDist > 0.7 ? 7.5 : 2.5);
-        animatePlayerPose(p.rig, moveDist > 0.7 ? 'run' : 'idle', p.animPhase, false, moveDist > 0.7 ? 0.55 : 0);
+        p.animPhase += dt * (moveDist > 0.65 ? 8.0 : 2.5);
+        animatePlayerPose(p.rig, p.pose, p.animPhase, false, moveDist > 0.65 ? 0.62 : 0);
       }
     };
 
     alignNonRuckPlayers('home');
     alignNonRuckPlayers('away');
 
-    // Real Breakdown Contest: Press F / Ruck / Space to clear out or jackal!
+    // Real Breakdown Contest: Tap F / Ruck / Space to clear out or counter-ruck!
     if (this.input.justRuckContest || this.input.justAction) {
-      this.ruckControl = THREE.MathUtils.clamp(this.ruckControl + 0.28, -1, 1);
+      const homeCounterBoost =
+        defSide === 'home' &&
+        (this.homeTeam.tactics.overallStrategy === 'forward_dominance' ||
+          this.homeIntel.effectiveDefSystem === 'blitz' ||
+          this.homeIntel.effectiveDefSystem === 'goal_line')
+          ? 0.36
+          : 0.30;
+      this.ruckControl = THREE.MathUtils.clamp(this.ruckControl + homeCounterBoost, -1, 1);
+      this.ruckHomeContestedTimer = 0.45;
       this.audio.playTackleImpact(0.35);
-      if (possSide === 'home' && this.ruckControl > 0.55) {
-        this.phaseTimer = Math.min(this.phaseTimer, 0.18);
+      if (possSide === 'home' && this.ruckControl > 0.54) {
+        this.phaseTimer = Math.min(this.phaseTimer, 0.14);
       }
     }
 
-    // Natural jackal/counter-ruck pressure from defending flankers & heavy forwards
-    const homeFwdPower = this.getTeamPlayers('home')
-      .filter((p) => p.profile.group === 'forward')
-      .reduce((acc, p) => acc + p.profile.attributes.strength, 0) / 800;
-    const awayFwdPower = this.getTeamPlayers('away')
-      .filter((p) => p.profile.group === 'forward')
-      .reduce((acc, p) => acc + p.profile.attributes.strength, 0) / 800;
-    const aiPressure = (awayFwdPower - homeFwdPower) * 0.45 + (possSide === 'home' ? 0.14 : -0.14);
+    // Fast-offload tempo recycles secured rucks slightly faster
+    if (possTactics.playingTempo === 'fast_offload' && this.ruckWinner === possSide && this.phaseTimer > 0.35) {
+      this.phaseTimer -= dt * 0.35;
+    }
+
+    // Tactical jackal/counter-ruck pressure from defending flankers & defensive philosophy
+    const homeFwdPower =
+      this.getTeamPlayers('home')
+        .filter((p) => p.profile.group === 'forward')
+        .reduce((acc, p) => acc + p.profile.attributes.strength, 0) / 800;
+    const awayFwdPower =
+      this.getTeamPlayers('away')
+        .filter((p) => p.profile.group === 'forward')
+        .reduce((acc, p) => acc + p.profile.attributes.strength, 0) / 800;
+    const counterPressureBonus =
+      defTactics.overallStrategy === 'forward_dominance'
+        ? 0.14
+        : defIntel.effectiveDefSystem === 'blitz' || defIntel.effectiveDefSystem === 'goal_line'
+        ? 0.11
+        : 0.04;
+    const awayCounterSign = defSide === 'away' ? counterPressureBonus : -counterPressureBonus;
+    const aiPressure = (awayFwdPower - homeFwdPower) * 0.42 + (possSide === 'home' ? 0.10 : -0.12) + awayCounterSign;
     this.ruckControl = THREE.MathUtils.clamp(this.ruckControl - aiPressure * dt, -1, 1);
     this.ruckWinner = this.ruckControl >= 0 ? 'home' : 'away';
 
-    // Mid-breakdown Penalty check (Holding On / Hands in the Ruck / Not Rolling Away)
-    if (!this.ruckPenaltyChecked && this.phaseTimer < 0.75) {
+    // Mid-breakdown Penalty check (Holding On / Hands in the Ruck)
+    if (!this.ruckPenaltyChecked && this.phaseTimer < 0.65) {
       this.ruckPenaltyChecked = true;
       const roll = Math.random();
-      // If jackal strongly flips the breakdown, high chance of "Holding On" penalty!
-      if (this.ruckWinner !== possSide && Math.abs(this.ruckControl) > 0.3 && roll < 0.42) {
-        this.offsideLineMesh.visible = false;
+      if (
+        this.ruckWinner !== possSide &&
+        Math.abs(this.ruckControl) > 0.42 &&
+        !(possSide === 'home' && this.ruckHomeContestedTimer > 0) &&
+        roll < 0.32
+      ) {
+        this.resetAllSetPiecePoses();
+        this.rollAwayPlayer = null;
+        this.ruckCarrier = null;
         this.audio.playWhistle('penalty');
         this.awardPenalty(defSide, this.ruckOrigin.clone(), 'Holding On at Breakdown');
         return;
       }
-      // Over-eager defending jackal pinged for Hands in the Ruck / Side Entry!
-      if (roll < 0.11) {
-        this.offsideLineMesh.visible = false;
+      if (roll < 0.08) {
+        this.resetAllSetPiecePoses();
+        this.rollAwayPlayer = null;
+        this.ruckCarrier = null;
         this.audio.playWhistle('penalty');
         this.awardPenalty(possSide, this.ruckOrigin.clone(), 'Hands in the Ruck');
         return;
@@ -2621,27 +3937,33 @@ export class RugbyEngine {
     }
 
     if (this.phaseTimer <= 0) {
-      this.offsideLineMesh.visible = false;
+      this.resetAllSetPiecePoses();
+      this.rollAwayPlayer = null;
+      this.rollAwayTimer = 0;
+
       const winner = this.ruckWinner;
       if (winner === 'home') this.stats.homeRucksWon++;
       else this.stats.awayRucksWon++;
 
       const turnover = winner !== possSide;
       if (turnover) {
-        this.commentaryText = `Turnover at the breakdown! ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} win the jackal and steal ball!`;
+        this.commentaryText = `Counter-ruck turnover! ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} rip possession at the breakdown!`;
         this.audio.playCrowdCheer('cheer');
       } else {
-        this.commentaryText = `Phase ${this.phaseCount}: Clean presentation! Ball recycled for ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName}.`;
+        this.commentaryText = `Phase ${this.phaseCount}: Clean presentation! ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} recycle on the front foot.`;
       }
 
       if (this.trainingDrill === 'ruck' && winner === 'home') {
         this.onTrainingEvent?.(25, 'Ruck Secured');
         this.phaseTimer = 1.25;
         this.ruckControl = 0.25;
+        this.offsideLineMesh.visible = true;
         return;
       }
 
       this.possessionSide = winner;
+      this.ruckCarrier = null;
+      this.tacklerActive = null;
       this.phase = 'OPEN_PLAY';
       this.tackleGraceTimer = 0.85;
       if (this.activeSetPlay !== 'standard') {
@@ -2651,21 +3973,25 @@ export class RugbyEngine {
         this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 9) ??
         this.getTeamPlayers(winner)[0];
       const crashTarget =
-        this.activeSetPlay === 'crash_ball'
-          ? this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 12 || p.profile.positionNumber === 8)
+        this.activeSetPlay === 'crash_ball' || this.activeSetPlay === 'pick_and_go'
+          ? this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 8 || p.profile.positionNumber === 12)
           : this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 10);
 
       if (winnerSH) {
         winnerSH.actionTimer = 0;
-        if (turnover) {
-          // Ensure winning scrum-half arrives cleanly behind the breakdown to distribute turnover ball
-          winnerSH.pos.set(
-            THREE.MathUtils.clamp(this.ruckOrigin.x, -32, 32),
-            0,
-            THREE.MathUtils.clamp(this.ruckOrigin.z + (winner === 'home' ? 1.8 : -1.8), -48, 48)
-          );
-          winnerSH.rig.root.position.copy(winnerSH.pos);
-        }
+        winnerSH.actionDuration = 0;
+        const shBackSign = winner === 'home' ? 1 : -1;
+        winnerSH.pos.set(
+          THREE.MathUtils.clamp(this.ruckOrigin.x, -32, 32),
+          0,
+          THREE.MathUtils.clamp(this.ruckOrigin.z + shBackSign * 1.75, -48, 48)
+        );
+        winnerSH.facing = winner === 'home' ? Math.PI : 0;
+        winnerSH.vel.set(0, 0, -shBackSign * 5.8);
+        winnerSH.pose = 'run';
+        winnerSH.rig.root.position.copy(winnerSH.pos);
+        winnerSH.rig.root.rotation.y = winnerSH.facing;
+
         this.ballOwner = winnerSH;
         this.ballPos.set(winnerSH.pos.x, 1.15, winnerSH.pos.z);
         if (winner === 'home') {
@@ -2673,9 +3999,9 @@ export class RugbyEngine {
         }
         const legalBehindPlane =
           crashTarget &&
-          ((winner === 'home' && crashTarget.pos.z >= winnerSH.pos.z - 0.4) ||
-            (winner === 'away' && crashTarget.pos.z <= winnerSH.pos.z + 0.4));
-        if (crashTarget && legalBehindPlane && Math.abs(crashTarget.pos.x - winnerSH.pos.x) > 3.0) {
+          ((winner === 'home' && crashTarget.pos.z >= winnerSH.pos.z - 0.5) ||
+            (winner === 'away' && crashTarget.pos.z <= winnerSH.pos.z + 0.5));
+        if (crashTarget && legalBehindPlane && this.activeSetPlay !== 'pick_and_go' && Math.abs(crashTarget.pos.x - winnerSH.pos.x) > 2.4) {
           this.executePass(winnerSH, crashTarget.pos.x < winnerSH.pos.x ? 'left' : 'right');
         }
       }
@@ -2684,6 +4010,7 @@ export class RugbyEngine {
 
   private setupMaul(carrier: SimPlayer, tackler: SimPlayer): void {
     this.phase = 'MAUL';
+    this.offsideLineMesh.visible = false;
     this.maulTimer = 2.6;
     this.ballOwner = carrier;
     this.possessionSide = carrier.teamSide;
@@ -2694,34 +4021,53 @@ export class RugbyEngine {
 
   private updateMaul(dt: number): void {
     this.maulTimer -= dt;
-    const attackDir = this.possessionSide === 'home' ? -1 : 1;
-    const pushSpeed =
-      this.possessionSide === 'home'
-        ? this.input.justAction
-          ? 4.1
+    const possSide = this.possessionSide === 'away' ? 'away' : 'home';
+    const defSide: 'home' | 'away' = possSide === 'home' ? 'away' : 'home';
+    const attTactics = possSide === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
+    const defTactics = defSide === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
+    const defSys = (defSide === 'home' ? this.homeIntel : this.awayIntel).effectiveDefSystem;
+
+    // Maul Defence: forward-dominant packs and goal-line / blitz walls counter-shove and slow the drive
+    const basePush =
+      possSide === 'home'
+        ? this.input.justAction || this.input.justRuckContest
+          ? 4.2
+          : attTactics.overallStrategy === 'forward_dominance'
+          ? 2.75
           : 2.2
+        : attTactics.overallStrategy === 'forward_dominance'
+        ? 2.65
         : 2.0;
 
+    const maulResist =
+      (defTactics.overallStrategy === 'forward_dominance' ? 0.95 : 0.35) +
+      (defSys === 'goal_line' || defSys === 'blitz' ? 0.55 : 0) +
+      (defSide === 'home' && (this.input.justAction || this.input.justRuckContest) ? 1.45 : 0);
+
+    const netPushSpeed = THREE.MathUtils.clamp(basePush - maulResist, 0.35, 3.8);
+    const attackDir = possSide === 'home' ? -1 : 1;
+
     // Allow player to spin ball out of maul early with Q / E!
-    if (this.possessionSide === 'home' && this.ballOwner && (this.input.justPassLeft || this.input.justPassRight)) {
+    if (possSide === 'home' && this.ballOwner && (this.input.justPassLeft || this.input.justPassRight)) {
+      this.resetAllSetPiecePoses();
       this.phase = 'OPEN_PLAY';
       this.executePass(this.ballOwner, this.input.justPassLeft ? 'left' : 'right');
       return;
     }
 
     this.ruckOrigin.x = THREE.MathUtils.clamp(this.ruckOrigin.x, -33.5, 33.5);
-    this.ruckOrigin.z = THREE.MathUtils.clamp(this.ruckOrigin.z + attackDir * pushSpeed * dt, -52, 52);
+    this.ruckOrigin.z = THREE.MathUtils.clamp(this.ruckOrigin.z + attackDir * netPushSpeed * dt, -52, 52);
     if (this.ballOwner) {
       this.ballOwner.pos.copy(this.ruckOrigin);
       this.ballPos.set(this.ruckOrigin.x, 1.15, this.ruckOrigin.z);
     }
 
-    // Bind nearby forwards tightly in maul wedge
+    // Bind attacking & defending forwards tightly in counter-maul wedge
     for (const p of this.players) {
       if (!p.isOnField || p.redCarded || p.yellowCardTimer > 0) continue;
-      if (p.profile.group === 'forward' && p.pos.distanceToSquared(this.ruckOrigin) < 64) {
+      if (p.profile.group === 'forward' && p.pos.distanceToSquared(this.ruckOrigin) < 72) {
         p.pos.x = THREE.MathUtils.damp(p.pos.x, this.ruckOrigin.x + ((p.profile.positionNumber % 3) - 1) * 0.72, 6, dt);
-        p.pos.z = THREE.MathUtils.damp(p.pos.z, this.ruckOrigin.z + (p.teamSide === 'home' ? 0.85 : -0.85), 6, dt);
+        p.pos.z = THREE.MathUtils.damp(p.pos.z, this.ruckOrigin.z + (p.teamSide === 'home' ? 0.88 : -0.88), 6, dt);
         p.pose = 'ruck_bind';
         p.rig.root.position.copy(p.pos);
         animatePlayerPose(p.rig, 'ruck_bind', this.totalElapsed * 5.2, p === this.ballOwner, 0.75);
@@ -2731,14 +4077,21 @@ export class RugbyEngine {
     // Check rolling maul try!
     if (
       this.ballOwner &&
-      ((this.possessionSide === 'home' && this.ruckOrigin.z <= -50) ||
-        (this.possessionSide === 'away' && this.ruckOrigin.z >= 50))
+      ((possSide === 'home' && this.ruckOrigin.z <= -50) ||
+        (possSide === 'away' && this.ruckOrigin.z >= 50))
     ) {
+      this.resetAllSetPiecePoses();
       this.scoreTry(this.ballOwner);
       return;
     }
 
     if (this.maulTimer <= 0) {
+      this.resetAllSetPiecePoses();
+      // Heavy maul defence stalls maul unplayable -> turnover scrum to defenders!
+      if (netPushSpeed < 0.75 && Math.random() < 0.45) {
+        this.awardScrum(defSide, this.ruckOrigin.clone(), 'Maul Held Up Unplayable');
+        return;
+      }
       this.phase = 'OPEN_PLAY';
       if (this.ballOwner) {
         const dir: 'left' | 'right' = this.ballOwner.pos.x > 0 ? 'left' : 'right';
@@ -2748,6 +4101,7 @@ export class RugbyEngine {
   }
 
   private awardScrum(feedTeam: 'home' | 'away', origin: THREE.Vector3, reason: string): void {
+    this.resetAllSetPiecePoses();
     if (this.isClockExpired()) {
       this.handleHalfOrFullTime();
       return;
@@ -2757,6 +4111,7 @@ export class RugbyEngine {
   }
 
   private setupScrum(feedTeam: 'home' | 'away', origin: THREE.Vector3, reason: string): void {
+    this.resetAllSetPiecePoses();
     this.phase = 'SCRUM';
     this.ballOwner = null;
     this.isPassInFlight = false;
@@ -2811,9 +4166,16 @@ export class RugbyEngine {
   private updateScrum(dt: number): void {
     this.scrumStageTimer -= dt;
 
-    // Position 8 forwards per team in authentic 3-4-1 Rugby Union pack!
+    // Position 8 forwards per team in authentic 3-4-1 Rugby Union pack + tactical scrum defence/attack alignment
+    const defScrumSide: 'home' | 'away' = this.scrumFeedTeam === 'home' ? 'away' : 'home';
+    const defScrumSys = (defScrumSide === 'home' ? this.homeIntel : this.awayIntel).effectiveDefSystem;
+    const openSideSign = this.scrumOrigin.x > 3 ? -1 : 1;
+
     const placePack = (side: 'home' | 'away', gap: number) => {
       const sign = side === 'home' ? 1 : -1;
+      const teamTactics = side === 'home' ? this.homeTeam.tactics : this.awayTeam.tactics;
+      const isDefendingScrum = side !== this.scrumFeedTeam;
+
       const offsets: Record<number, [number, number]> = {
         1: [-0.85 * sign, 0.7 * sign],
         2: [0, 0.7 * sign],
@@ -2839,16 +4201,44 @@ export class RugbyEngine {
           p.rig.root.rotation.y = p.facing;
           animatePlayerPose(p.rig, 'scrum_bind', this.totalElapsed * 4, false, 0.5);
         } else if (num === 9) {
-          const shXOffset = side === this.scrumFeedTeam ? -2.5 : 2.5;
+          const shXOffset =
+            isDefendingScrum && defScrumSys === 'short_side'
+              ? -openSideSign * 2.2
+              : side === this.scrumFeedTeam
+              ? -2.35
+              : 2.35;
           p.pos.x = THREE.MathUtils.damp(p.pos.x, THREE.MathUtils.clamp(this.scrumOrigin.x + shXOffset, -33, 33), 8, dt);
-          p.pos.z = THREE.MathUtils.damp(p.pos.z, this.scrumOrigin.z + sign * 2.4, 8, dt);
+          p.pos.z = THREE.MathUtils.damp(p.pos.z, this.scrumOrigin.z + sign * 2.35, 8, dt);
+          p.rig.root.position.copy(p.pos);
+          animatePlayerPose(p.rig, 'idle', this.totalElapsed * 3, false, 0);
+        } else if (num === 15) {
+          // Fullback sweeps behind backline for box-kick / chip coverage
+          p.pos.x = THREE.MathUtils.damp(p.pos.x, THREE.MathUtils.clamp(this.scrumOrigin.x * 0.45, -24, 24), 7, dt);
+          p.pos.z = THREE.MathUtils.damp(p.pos.z, THREE.MathUtils.clamp(this.scrumOrigin.z + sign * 15.0, -54, 54), 7, dt);
           p.rig.root.position.copy(p.pos);
           animatePlayerPose(p.rig, 'idle', this.totalElapsed * 3, false, 0);
         } else {
-          // Backline aligned wide & clear behind 5m offside line
-          const backOff = this.getFormationOffset(num);
-          p.pos.x = THREE.MathUtils.damp(p.pos.x, THREE.MathUtils.clamp(this.scrumOrigin.x * 0.25 + backOff.x * sign, -33, 33), 7, dt);
-          p.pos.z = THREE.MathUtils.damp(p.pos.z, THREE.MathUtils.clamp(this.scrumOrigin.z + sign * (6.2 + backOff.y * 0.35), -52, 52), 7, dt);
+          // Backline organized legally behind 5m offside line respecting formation / defensive system
+          const backOff = this.getFormationOffset(num, teamTactics.attackFormation);
+          const defLineZ = isDefendingScrum
+            ? defScrumSys === 'blitz'
+              ? 5.2
+              : defScrumSys === 'drift'
+              ? 6.4 + (num === 13 || num === 14 ? 1.2 : 0)
+              : 5.7
+            : 5.8 + backOff.y * 0.35;
+          p.pos.x = THREE.MathUtils.damp(
+            p.pos.x,
+            THREE.MathUtils.clamp(this.scrumOrigin.x * 0.25 + backOff.x * sign, -33, 33),
+            7,
+            dt
+          );
+          p.pos.z = THREE.MathUtils.damp(
+            p.pos.z,
+            THREE.MathUtils.clamp(this.scrumOrigin.z + sign * defLineZ, -52, 52),
+            7,
+            dt
+          );
           p.rig.root.position.copy(p.pos);
           animatePlayerPose(p.rig, 'idle', this.totalElapsed * 3, false, 0);
         }
@@ -2885,12 +4275,12 @@ export class RugbyEngine {
       if (this.input.justAction || this.input.justRuckContest) {
         this.scrumPushBalance = THREE.MathUtils.clamp(this.scrumPushBalance + 0.22, -1, 1);
       }
-      // Opposition pushes, balanced so normal scrums exit cleanly into open running play
-      const aiPush = (this.awayTeam.rating - this.homeTeam.rating) * 0.012 + 0.16;
-      this.scrumPushBalance = THREE.MathUtils.clamp(this.scrumPushBalance - aiPush * dt, -1, 1);
+      const fwdDiff = (this.awayTeam.rating - this.homeTeam.rating) * 0.012 + 0.16;
+      const homeDom = this.homeTeam.tactics.overallStrategy === 'forward_dominance' ? -0.08 : 0;
+      const awayDom = this.awayTeam.tactics.overallStrategy === 'forward_dominance' ? 0.08 : 0;
+      this.scrumPushBalance = THREE.MathUtils.clamp(this.scrumPushBalance - (fwdDiff + homeDom + awayDom) * dt, -1, 1);
 
       if (this.scrumStageTimer <= 0) {
-        // Penalty Try ONLY on extreme scrum collapse inside defending 15m; elsewhere award Penalty Kick!
         if (!this.trainingDrill && this.scrumPushBalance <= -0.78) {
           this.stats.awayScrumsWon++;
           if (this.scrumOrigin.z > 35) {
@@ -2923,45 +4313,84 @@ export class RugbyEngine {
           return;
         }
 
-        // Clean transition out to #10 Fly-half (or #8 on Crash Ball) in open space so play flows!
+        this.resetAllSetPiecePoses();
         this.possessionSide = winner;
         this.phase = 'OPEN_PLAY';
         this.tackleGraceTimer = 1.05;
+
+        const chosenScrumPlay: ScrumPlayId =
+          winner === 'home'
+            ? this.scrumPlay
+            : (winner === 'away' && this.awayIntel.zone === 'red_zone') ||
+              this.awayTeam.tactics.overallStrategy === 'forward_dominance'
+            ? Math.random() < 0.65
+              ? '8_pick'
+              : '9_snipe'
+            : Math.random() < 0.25
+            ? '9_snipe'
+            : 'flash_10';
+
         if (winner === 'away') {
-          const aiPlays: SetPlayId[] = ['crash_ball', 'miss_loop', 'wide_spin', 'chip_chase'];
+          const aiPlays: SetPlayId[] =
+            chosenScrumPlay === '8_pick'
+              ? ['crash_ball', 'pick_and_go']
+              : ['miss_loop', 'wide_spin', 'switch_pass', 'chip_chase'];
           this.activeSetPlay = aiPlays[Math.floor(Math.random() * aiPlays.length)];
           this.setPlayTimer = 5.5;
         } else if (this.activeSetPlay !== 'standard') {
           this.setPlayTimer = 5.5;
         }
-        const firstReceiver =
-          this.activeSetPlay === 'crash_ball'
-            ? this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 8) ??
-              this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 12)
-            : this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 10);
+
+        const p8 = this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 8);
+        const p9 = this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 9);
+        const p10 = this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 10);
+        const p12 = this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 12);
+
         const carrier =
-          firstReceiver ??
-          this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 9) ??
-          this.getTeamPlayers(winner)[0];
+          chosenScrumPlay === '8_pick'
+            ? p8 ?? p9
+            : chosenScrumPlay === '9_snipe'
+            ? p9 ?? p8
+            : this.activeSetPlay === 'crash_ball'
+            ? p12 ?? p8 ?? p10
+            : p10 ?? p9;
+
         if (carrier) {
           const sign = winner === 'home' ? 1 : -1;
+          const targetX =
+            chosenScrumPlay === '8_pick'
+              ? this.scrumOrigin.x + openSideSign * 1.4
+              : chosenScrumPlay === '9_snipe'
+              ? this.scrumOrigin.x - openSideSign * 4.6
+              : this.scrumOrigin.x + openSideSign * (this.activeSetPlay === 'crash_ball' ? 3.5 : 6.8);
+          const targetZ =
+            chosenScrumPlay === '9_snipe'
+              ? this.scrumOrigin.z + sign * 1.4
+              : this.scrumOrigin.z + sign * (chosenScrumPlay === '8_pick' ? 2.6 : 4.4);
           carrier.pos.set(
-            THREE.MathUtils.clamp(this.scrumOrigin.x + (this.activeSetPlay === 'crash_ball' ? 2.5 : 6.5), -30, 30),
+            THREE.MathUtils.clamp(targetX, -30, 30),
             0,
-            THREE.MathUtils.clamp(this.scrumOrigin.z + sign * 4.2, -48, 48)
+            THREE.MathUtils.clamp(targetZ, -48, 48)
           );
-          carrier.vel.set(0, 0, -sign * 4.5);
+          carrier.vel.set(0, 0, -sign * (chosenScrumPlay === '9_snipe' ? 6.6 : 5.8));
+          carrier.pose = 'run';
           this.ballOwner = carrier;
           this.ballPos.set(carrier.pos.x, 1.15, carrier.pos.z);
           if (winner === 'home') this.controlledPlayer = carrier;
           this.audio.playPass();
-          this.commentaryText = `Clean heel out of the scrum! ${carrier.profile.name} takes it at speed!`;
+          this.commentaryText =
+            chosenScrumPlay === '8_pick'
+              ? `#8 ${carrier.profile.name} picks up from the base of the scrum and charges forward!`
+              : chosenScrumPlay === '9_snipe'
+              ? `Quick snipe around the blindside by #9 ${carrier.profile.name}!`
+              : `Clean heel out of the scrum! ${carrier.profile.name} hits the backline at pace!`;
         }
       }
     }
   }
 
   private setupLineout(throwingTeam: 'home' | 'away', markZ: number, sideX: number): void {
+    this.resetAllSetPiecePoses();
     this.phase = 'LINEOUT';
     this.ballOwner = null;
     this.isPassInFlight = false;
@@ -2990,13 +4419,15 @@ export class RugbyEngine {
         ? 15.2
         : 20.5;
     const isThrowing = this.lineoutStageTimer < 0.78;
+    const defLineoutSide: 'home' | 'away' = this.lineoutTeam === 'home' ? 'away' : 'home';
+    const defLineoutSys = (defLineoutSide === 'home' ? this.homeIntel : this.awayIntel).effectiveDefSystem;
 
     const arrangeTeam = (side: 'home' | 'away', zOffset: number) => {
+      const isDefendingLineout = side !== this.lineoutTeam;
       for (const p of this.getTeamPlayers(side)) {
         const num = p.profile.positionNumber;
         let pose: PlayerAnimPose = 'idle';
         if (num === 2 && side === this.lineoutTeam) {
-          // Hooker (#2) stands on touchline throwing overhead!
           p.pos.set(this.lineoutSideX, 0, this.lineoutMarkZ);
           p.facing = Math.atan2(dirSign, 0);
           pose = 'lineout_throw';
@@ -3019,7 +4450,8 @@ export class RugbyEngine {
           p.facing = Math.atan2(-dirSign, 0);
           pose = isJumping ? 'lineout_jump' : isLifter ? 'catch' : 'idle';
         } else if (num === 9) {
-          p.pos.x = THREE.MathUtils.damp(p.pos.x, this.lineoutSideX + dirSign * 4.5, 8, dt);
+          const d9x = isDefendingLineout && defLineoutSys === 'short_side' ? 3.4 : 4.5;
+          p.pos.x = THREE.MathUtils.damp(p.pos.x, this.lineoutSideX + dirSign * d9x, 8, dt);
           p.pos.z = THREE.MathUtils.damp(p.pos.z, this.lineoutMarkZ + (side === 'home' ? 2.8 : -2.8), 8, dt);
           p.facing = side === 'home' ? Math.PI : 0;
         } else if (num === 15) {
@@ -3027,9 +4459,15 @@ export class RugbyEngine {
           p.pos.z = THREE.MathUtils.damp(p.pos.z, this.lineoutMarkZ + (side === 'home' ? 15.5 : -15.5), 7, dt);
           p.facing = side === 'home' ? Math.PI : 0;
         } else {
-          // Backline spreads across pitch in authentic echelon ready for Over-Top or Wide Spin!
+          // Backline spreads across pitch respecting 10m lineout offside & defensive system
           const backSlot = num === 10 ? 1 : num === 12 ? 2 : num === 13 ? 3 : num === 11 || num === 14 ? 5 : 4;
-          const depth = 9.2 + backSlot * 1.1;
+          const baseDepth = isDefendingLineout
+            ? defLineoutSys === 'blitz'
+              ? 10.1
+              : defLineoutSys === 'drift'
+              ? 10.6 + backSlot * 1.25
+              : 10.2 + backSlot * 0.95
+            : 9.2 + backSlot * 1.1;
           p.pos.x = THREE.MathUtils.damp(
             p.pos.x,
             THREE.MathUtils.clamp(this.lineoutSideX + dirSign * (17 + backSlot * 5.2), -31.5, 31.5),
@@ -3038,7 +4476,7 @@ export class RugbyEngine {
           );
           p.pos.z = THREE.MathUtils.damp(
             p.pos.z,
-            THREE.MathUtils.clamp(this.lineoutMarkZ + (side === 'home' ? depth : -depth), -51, 51),
+            THREE.MathUtils.clamp(this.lineoutMarkZ + (side === 'home' ? baseDepth : -baseDepth), -51, 51),
             7,
             dt
           );
@@ -3053,7 +4491,6 @@ export class RugbyEngine {
     arrangeTeam('home', 0.9);
     arrangeTeam('away', -0.9);
 
-    // Animate ball throwing arc from #2 Hooker's hands!
     if (isThrowing) {
       const throwT = THREE.MathUtils.clamp(1 - this.lineoutStageTimer / 0.78, 0, 1);
       const startX = this.lineoutSideX;
@@ -3072,13 +4509,18 @@ export class RugbyEngine {
 
     this.lineoutStageTimer -= dt;
     if (this.lineoutStageTimer <= 0) {
-      const stealChance = this.lineoutTeam === 'home' ? 0.14 : 0.20;
+      const throwLineoutSkill =
+        this.getTeamPlayers(this.lineoutTeam)
+          .filter((p) => p.profile.group === 'forward')
+          .reduce((acc, p) => acc + p.profile.attributes.lineout + p.profile.attributes.jumping, 0) / 1600;
+      const defLineoutSkill =
+        this.getTeamPlayers(defLineoutSide)
+          .filter((p) => p.profile.group === 'forward')
+          .reduce((acc, p) => acc + p.profile.attributes.lineout + p.profile.attributes.jumping, 0) / 1600;
+      const baseSteal = this.lineoutTeam === 'home' ? 0.13 : 0.19;
+      const stealChance = THREE.MathUtils.clamp(baseSteal + (defLineoutSkill - throwLineoutSkill) * 0.25, 0.05, 0.34);
       const winner: 'home' | 'away' =
-        Math.random() < stealChance
-          ? this.lineoutTeam === 'home'
-            ? 'away'
-            : 'home'
-          : this.lineoutTeam;
+        Math.random() < stealChance ? defLineoutSide : this.lineoutTeam;
 
       if (winner === 'home') this.stats.homeLineoutsWon++;
       else this.stats.awayLineoutsWon++;
@@ -3089,13 +4531,50 @@ export class RugbyEngine {
         return;
       }
 
+      this.resetAllSetPiecePoses();
       this.possessionSide = winner;
+
+      const awayAttackZone = winner === 'away' && this.awayIntel.zone === 'red_zone';
+      const chosenCombo: LineoutComboId =
+        winner === 'home'
+          ? this.lineoutCombo
+          : awayAttackZone || (this.awayTeam.tactics.overallStrategy === 'forward_dominance' && Math.random() < 0.6)
+          ? 'maul_drive'
+          : this.awayTeam.tactics.overallStrategy === 'expansive'
+          ? 'wide_spin'
+          : 'off_top';
+
+      // Set-piece rolling maul straight off clean forward lineout catch!
+      if (chosenCombo === 'maul_drive' && this.lineoutTargetDepth !== 4 && !this.isTitleBackdrop) {
+        const jumperCatcher =
+          this.getTeamPlayers(winner).find(
+            (p) =>
+              p.profile.positionNumber ===
+              (this.lineoutTargetDepth === 1 ? 4 : this.lineoutTargetDepth === 2 ? 5 : 6)
+          ) ?? this.getTeamPlayers(winner)[4];
+        const oppForward =
+          this.getTeamPlayers(winner === 'home' ? 'away' : 'home').find((p) => p.profile.group === 'forward') ??
+          this.players[0];
+        if (jumperCatcher) {
+          this.setupMaul(jumperCatcher, oppForward);
+          if (winner === 'home') this.controlledPlayer = jumperCatcher;
+          this.commentaryText = `${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} set the driving maul off the lineout catch!`;
+          return;
+        }
+      }
+
       this.phase = 'OPEN_PLAY';
       this.tackleGraceTimer = 1.0;
       if (winner === 'away') {
-        const aiPlays: SetPlayId[] = ['crash_ball', 'miss_loop', 'wide_spin', 'chip_chase'];
+        const aiPlays: SetPlayId[] =
+          chosenCombo === 'wide_spin'
+            ? ['wide_spin', 'overlap_attack', 'miss_pass']
+            : ['crash_ball', 'miss_loop', 'wide_spin', 'chip_chase'];
         this.activeSetPlay = aiPlays[Math.floor(Math.random() * aiPlays.length)];
-        this.setPlayTimer = 5.2;
+        this.setPlayTimer = 5.5;
+      } else if (chosenCombo === 'wide_spin') {
+        this.activeSetPlay = 'wide_spin';
+        this.setPlayTimer = 6.0;
       } else if (this.activeSetPlay !== 'standard') {
         this.setPlayTimer = 5.2;
       }
@@ -3107,6 +4586,9 @@ export class RugbyEngine {
             this.getTeamPlayers(winner).find((p) => p.profile.positionNumber === 9);
       const finalRecv = receiver ?? this.getTeamPlayers(winner)[0];
       if (finalRecv) {
+        finalRecv.actionTimer = 0;
+        finalRecv.vel.set(0, 0, winner === 'home' ? -5.8 : 5.8);
+        finalRecv.pose = 'run';
         this.ballOwner = finalRecv;
         this.ballPos.set(finalRecv.pos.x, 1.15, finalRecv.pos.z);
         if (winner === 'home') this.controlledPlayer = finalRecv;
@@ -3115,11 +4597,14 @@ export class RugbyEngine {
       this.commentaryText =
         this.lineoutTargetDepth === 4
           ? `Hooker throws long over the top! ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} attack at pace!`
-          : `Clean lineout take off the top! ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} spin it wide!`;
+          : chosenCombo === 'wide_spin'
+          ? `Off the top and spun wide immediately across the ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} backline!`
+          : `Clean lineout take off the top! ${winner === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName} launch the attack!`;
     }
   }
 
   private awardPenalty(team: 'home' | 'away', origin: THREE.Vector3, reason: string): void {
+    this.resetAllSetPiecePoses();
     this.phase = 'PENALTY_CHOICE';
     this.ballOwner = null;
     this.penaltyTeam = team;
@@ -3160,6 +4645,7 @@ export class RugbyEngine {
       this.setupLineout(this.penaltyTeam, gainZ, 35);
     } else {
       // Tap & Go!
+      this.resetAllSetPiecePoses();
       this.phase = 'OPEN_PLAY';
       this.tackleGraceTimer = 0.85;
       const runner =
@@ -3171,6 +4657,8 @@ export class RugbyEngine {
           0,
           THREE.MathUtils.clamp(this.penaltyOrigin.z, -45, 45)
         );
+        runner.vel.set(0, 0, this.penaltyTeam === 'home' ? -5.8 : 5.8);
+        runner.pose = 'run';
         this.ballOwner = runner;
         this.ballPos.set(runner.pos.x, 1.15, runner.pos.z);
         if (this.penaltyTeam === 'home') this.controlledPlayer = runner;
@@ -3181,6 +4669,7 @@ export class RugbyEngine {
   }
 
   private scoreTry(scorer: SimPlayer): void {
+    this.offsideLineMesh.visible = false;
     const team = scorer.teamSide;
     this.ballOwner = null;
     this.isPassInFlight = false;
@@ -3236,7 +4725,11 @@ export class RugbyEngine {
       `${scorer.profile.name} (#${scorer.profile.positionNumber}) Dives Over! · +5 PTS`,
       team
     );
-    this.commentaryText = `SENSATIONAL DIVING TRY! ${scorer.profile.name} flies through the air to ground it for ${team === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName}!`;
+    const derby = isDerbyMatch(this.homeTeam.id, this.awayTeam.id);
+    const scorerTeamName = team === 'home' ? this.homeTeam.shortName : this.awayTeam.shortName;
+    this.commentaryText = derby.isDerby
+      ? `THE STANDS ERUPT! ${scorer.profile.name} dives over in the Zimbabwe Schools Derby for ${scorerTeamName}!`
+      : `SENSATIONAL DIVING TRY! ${scorer.profile.name} flies through the air to ground it for ${scorerTeamName}!`;
     this.emitHud();
   }
 
@@ -3586,14 +5079,20 @@ export class RugbyEngine {
   private launch22DropOut(kickingSide: 'home' | 'away'): void {
     this.phase = 'OPEN_PLAY';
     this.isKickInFlight = true;
+    this.kickoffInFlight = true;
     this.passGraceTimer = 0.45;
     const kicker =
       this.getTeamPlayers(kickingSide).find((p) => p.profile.positionNumber === 10) ?? null;
     this.passSourcePlayer = kicker;
     this.passSourceTeam = kickingSide;
     const attackDir = kickingSide === 'home' ? -1 : 1;
+    const isLow = this.kickHeightMode === 'low';
     this.ballPos.set(0, 0.55, kickingSide === 'home' ? 28 : -28);
-    this.ballVel.set((Math.random() - 0.5) * 6, 11.4, attackDir * 17.5);
+    this.ballVel.set(
+      (Math.random() - 0.5) * 5,
+      isLow ? 6.8 : 12.0,
+      attackDir * (isLow ? 13.5 : 10.2)
+    );
     this.audio.playKick(0.85);
     if (kickingSide === 'home') this.stats.homeKicks++;
     else this.stats.awayKicks++;
@@ -3615,45 +5114,132 @@ export class RugbyEngine {
     const desiredPos = _v1;
     const desiredTarget = _v2;
 
+    if (this.introSweepTimer > 0) {
+      this.introSweepTimer = Math.max(0, this.introSweepTimer - dt);
+    }
+
     if (this.isTitleBackdrop) {
+      const orbitA = Math.sin(this.totalElapsed * 0.14) * 0.45;
       desiredPos.set(
-        THREE.MathUtils.clamp(focus.x * 0.45 + 24, 14, 38),
-        12.5,
-        THREE.MathUtils.clamp(focus.z + 3, -50, 50)
+        THREE.MathUtils.clamp(focus.x * 0.42 + 27 + Math.cos(orbitA) * 5, 16, 40),
+        13.2 + Math.sin(this.totalElapsed * 0.18) * 1.4,
+        THREE.MathUtils.clamp(focus.z + 4, -48, 48)
       );
-      desiredTarget.set(focus.x * 0.65, 1.1, focus.z);
+      desiredTarget.set(focus.x * 0.65, 1.2, focus.z);
+    } else if (this.introSweepTimer > 0 && this.phase === 'KICKOFF') {
+      // Wide stadium introduction pan before settling behind the kickoff
+      const t = 1 - this.introSweepTimer / 2.6;
+      const panAngle = THREE.MathUtils.lerp(-0.55, 0.38, t);
+      desiredPos.set(
+        Math.cos(panAngle) * 37,
+        THREE.MathUtils.lerp(20.5, 13.5, t),
+        Math.sin(panAngle) * 32
+      );
+      desiredTarget.set(0, 1.6, 0);
     } else if (this.phase === 'TRY_CELEBRATION' && this.tryScorer) {
       const s = this.tryScorer.pos;
       const sideSign = s.x > 0 ? -1 : 1;
-      desiredPos.set(
-        s.x + sideSign * 5.4,
-        2.5,
-        THREE.MathUtils.clamp(s.z + (this.conversionTeam === 'home' ? 5.4 : -5.4), -56, 56)
-      );
-      desiredTarget.set(s.x, 1.0, s.z);
+      if (this.phaseTimer > 1.65) {
+        // Hero close celebration camera tracking dive & teammate pile-in
+        desiredPos.set(
+          THREE.MathUtils.clamp(s.x + sideSign * 5.6, -34, 34),
+          2.6,
+          THREE.MathUtils.clamp(s.z + (this.conversionTeam === 'home' ? 5.6 : -5.6), -58, 58)
+        );
+        desiredTarget.set(s.x, 1.05, s.z);
+      } else {
+        // Elevated Reverse-Angle Slow-Mo Broadcast Replay from behind tryline uprights
+        const goalSign = this.conversionTeam === 'home' ? -1 : 1;
+        desiredPos.set(
+          THREE.MathUtils.clamp(s.x - sideSign * 9.5, -32, 32),
+          6.8,
+          THREE.MathUtils.clamp(goalSign * 58.5, -59, 59)
+        );
+        desiredTarget.set(s.x, 1.15, s.z);
+      }
     } else if (this.phase === 'CONVERSION_KICK') {
       const behindSign = this.conversionTeam === 'home' ? 1 : -1;
-      desiredPos.set(this.kickTeePos.x * 0.9, 2.9, this.kickTeePos.z + behindSign * 8.2);
-      desiredTarget.set(0, 3.6, this.conversionTeam === 'home' ? -50 : 50);
-    } else if (this.cameraMode === 'broadcast') {
-      const zoomDist = this.isKickInFlight ? 27.5 : tightSetPiece ? 18.0 : redZone ? 20.5 : 22.8;
-      const zoomHeight = this.isKickInFlight ? 14.2 : tightSetPiece ? 9.4 : redZone ? 10.6 : 11.8;
       desiredPos.set(
-        THREE.MathUtils.clamp(focus.x * 0.54 + zoomDist, 14, 42),
+        THREE.MathUtils.clamp(this.kickTeePos.x * 0.9, -32, 32),
+        2.9,
+        THREE.MathUtils.clamp(this.kickTeePos.z + behindSign * 8.2, -58, 58)
+      );
+      desiredTarget.set(0, 3.6, this.conversionTeam === 'home' ? -50 : 50);
+    } else if (this.phase === 'SCRUM' && (this.cameraMode === 'broadcast' || this.cameraMode === 'touchline')) {
+      // Dedicated Scrum set-piece 45-degree pack framing
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x + 9.2, -33, 33),
+        5.0,
+        THREE.MathUtils.clamp(focus.z + 7.2, -54, 54)
+      );
+      desiredTarget.set(focus.x, 1.0, focus.z);
+    } else if (this.phase === 'LINEOUT' && (this.cameraMode === 'broadcast' || this.cameraMode === 'touchline')) {
+      // Dedicated Lineout channel framing showing thrower & jumper lift
+      const throwSideSign = focus.x >= 0 ? -1 : 1;
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x + throwSideSign * 10.5, -34, 34),
+        5.4,
+        THREE.MathUtils.clamp(focus.z + 6.8, -54, 54)
+      );
+      desiredTarget.set(focus.x - throwSideSign * 3.5, 1.8, focus.z);
+    } else if (this.cameraMode === 'broadcast') {
+      const zoomDist = this.isKickInFlight ? 24.0 : tightSetPiece ? 15.2 : redZone ? 17.5 : 19.2;
+      const zoomHeight = this.isKickInFlight ? 12.6 : tightSetPiece ? 8.2 : redZone ? 9.2 : 10.2;
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x * 0.54 + zoomDist, 12, 36),
         zoomHeight,
-        THREE.MathUtils.clamp(focus.z + leadZ * 0.55 + 2.4, -52, 52)
+        THREE.MathUtils.clamp(focus.z + leadZ * 0.55 + 2.2, -52, 52)
       );
       desiredTarget.set(
         focus.x * 0.84 + leadX * 0.35,
         1.05 + Math.min(2.0, focus.y * 0.25),
         focus.z + leadZ * 0.45
       );
+    } else if (this.cameraMode === 'end_on') {
+      const zoomDist = this.isKickInFlight ? 19.5 : tightSetPiece ? 13.5 : 16.5;
+      const zoomHeight = this.isKickInFlight ? 11.0 : tightSetPiece ? 7.6 : 9.4;
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x * 0.72 + leadX * 0.25, -24, 24),
+        zoomHeight,
+        THREE.MathUtils.clamp(focus.z + zoomDist, -42, 62)
+      );
+      desiredTarget.set(
+        focus.x + leadX * 0.4,
+        1.1,
+        focus.z - 8.5 + leadZ * 0.35
+      );
     } else if (this.cameraMode === 'follow') {
       const dir = this.possessionSide === 'away' ? -1 : 1;
       const zoomDist = tightSetPiece ? 8.2 : redZone ? 9.5 : 11.0;
       const zoomHeight = tightSetPiece ? 4.8 : 5.8;
-      desiredPos.set(focus.x * 0.8 + leadX * 0.2, zoomHeight, focus.z + dir * zoomDist);
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x * 0.8 + leadX * 0.2, -33, 33),
+        zoomHeight,
+        THREE.MathUtils.clamp(focus.z + dir * zoomDist, -58, 58)
+      );
       desiredTarget.set(focus.x + leadX * 0.35, 1.15, focus.z - dir * 5.2 + leadZ * 0.3);
+    } else if (this.cameraMode === 'touchline') {
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x * 0.4 + 14.5, 9, 28),
+        4.6,
+        THREE.MathUtils.clamp(focus.z + leadZ * 0.5 + 3.5, -52, 52)
+      );
+      desiredTarget.set(
+        focus.x * 0.9 + leadX * 0.3,
+        1.25,
+        focus.z + leadZ * 0.4
+      );
+    } else if (this.cameraMode === 'wide_tv') {
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x * 0.45 + 26.5, 16, 40),
+        14.8,
+        THREE.MathUtils.clamp(focus.z + leadZ * 0.4 + 3.0, -48, 48)
+      );
+      desiredTarget.set(
+        focus.x * 0.7 + leadX * 0.25,
+        0.9,
+        focus.z + leadZ * 0.3
+      );
     } else if (this.cameraMode === 'tactical') {
       desiredPos.set(
         THREE.MathUtils.clamp(focus.x * 0.4 + 21, 12, 34),
@@ -3662,21 +5248,27 @@ export class RugbyEngine {
       );
       desiredTarget.set(focus.x * 0.5, 0.5, focus.z + leadZ * 0.3);
     } else {
-      desiredPos.set(focus.x + 5.2, 2.6, focus.z + 5.8);
+      desiredPos.set(
+        THREE.MathUtils.clamp(focus.x + 5.2, -34, 34),
+        2.6,
+        THREE.MathUtils.clamp(focus.z + 5.8, -58, 58)
+      );
       desiredTarget.set(focus.x + leadX * 0.25, 1.15, focus.z + leadZ * 0.25);
     }
 
-    this.camPosCurrent.x = THREE.MathUtils.damp(this.camPosCurrent.x, desiredPos.x, 6.2, dt);
-    this.camPosCurrent.y = THREE.MathUtils.damp(this.camPosCurrent.y, desiredPos.y, 6.2, dt);
-    this.camPosCurrent.z = THREE.MathUtils.damp(this.camPosCurrent.z, desiredPos.z, 6.2, dt);
+    const posLambda = this.introSweepTimer > 0 ? 3.4 : 6.2;
+    this.camPosCurrent.x = THREE.MathUtils.damp(this.camPosCurrent.x, desiredPos.x, posLambda, dt);
+    this.camPosCurrent.y = THREE.MathUtils.damp(this.camPosCurrent.y, desiredPos.y, posLambda, dt);
+    this.camPosCurrent.z = THREE.MathUtils.damp(this.camPosCurrent.z, desiredPos.z, posLambda, dt);
 
     this.camTargetCurrent.x = THREE.MathUtils.damp(this.camTargetCurrent.x, desiredTarget.x, 8.0, dt);
     this.camTargetCurrent.y = THREE.MathUtils.damp(this.camTargetCurrent.y, desiredTarget.y, 8.0, dt);
     this.camTargetCurrent.z = THREE.MathUtils.damp(this.camTargetCurrent.z, desiredTarget.z, 8.0, dt);
 
-    // Dynamic action FOV: closer hero framing, subtle zoom-in on set pieces & wider peripheral view on kicks
+    // Dynamic action FOV: wide stadium sweep, closer hero try zoom, wider peripheral view on kicks & sprint
     let targetFov = 42;
-    if (this.phase === 'TRY_CELEBRATION') targetFov = 38;
+    if (this.introSweepTimer > 0) targetFov = 48;
+    else if (this.phase === 'TRY_CELEBRATION') targetFov = this.phaseTimer > 1.65 ? 37 : 40;
     else if (this.isKickInFlight) targetFov = 46;
     else if (this.input.sprintHeld && this.ballOwner?.teamSide === 'home') targetFov = 45;
     else if (tightSetPiece) targetFov = 37;
@@ -3751,6 +5343,15 @@ export class RugbyEngine {
       bannerEvent: this.bannerEvent,
       playerOfTheMatch: potm,
       activeSetPlay: this.activeSetPlay,
+      passDistanceMode: this.passDistanceMode,
+      homeTactics: { ...this.homeTeam.tactics },
+      scrumPlay: this.scrumPlay,
+      lineoutCombo: this.lineoutCombo,
+      kickHeightMode: this.kickHeightMode,
+      kickoffReady: this.kickoffReady,
+      kickoffZone: this.kickoffZone,
+      awaitingTouchTarget: this.awaitingTouchTarget,
+      touchTargetMode: this.touchTargetMode,
     });
   }
 

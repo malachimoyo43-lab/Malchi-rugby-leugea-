@@ -243,6 +243,63 @@ export class AudioEngine {
     src.start(now);
   }
 
+  public playCrowdReaction(type: 'oooh' = 'oooh'): void {
+    if (this.muted || type !== 'oooh') return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.crowdGain) return;
+
+    const now = ctx.currentTime;
+    const dur = 0.75;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const env = Math.sin((i / len) * Math.PI);
+      const w = Math.random() * 2 - 1;
+      last = (last + 0.03 * w) / 1.03;
+      data[i] = last * env * 2.4;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(540, now);
+    filter.frequency.exponentialRampToValueAtTime(320, now + dur);
+    filter.Q.value = 1.4;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.45, now);
+    gain.gain.exponentialRampToValueAtTime(0.01, now + dur);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.crowdGain);
+    src.start(now);
+  }
+
+  public playUiClick(variant: 'tap' | 'confirm' = 'tap'): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.effectsGain) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(variant === 'confirm' ? 620 : 480, now);
+    osc.frequency.exponentialRampToValueAtTime(variant === 'confirm' ? 880 : 340, now + 0.045);
+
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+
+    osc.connect(gain);
+    gain.connect(this.effectsGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+
   public playScrumCue(pitchHz = 440): void {
     if (this.muted) return;
     const ctx = this.ensureContext();

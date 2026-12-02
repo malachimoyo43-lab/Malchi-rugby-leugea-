@@ -28,104 +28,138 @@ export function createRugbyPitchTexture(
   maxAnisotropy: number,
   mowingLines = true
 ): THREE.CanvasTexture {
-  const w = mowingLines ? 1024 : 512;
-  const h = mowingLines ? 2048 : 1024;
+  const w = 1536;
+  const h = 3072;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  const scaleFactor = w / 1024;
 
-  if (mowingLines) {
-    // Bright vibrant broadcast green mowed grass bands (24 bands along 120m length)
-    const bandCount = 24;
-    const bandH = h / bandCount;
-    for (let i = 0; i < bandCount; i++) {
-      ctx.fillStyle = i % 2 === 0 ? '#238F3D' : '#31AD4E';
-      ctx.fillRect(0, i * bandH, w, bandH + 1);
-    }
+  // Rich international broadcast emerald-green mowed grass bands (24 bands along 120m length)
+  const bandCount = 24;
+  const bandH = h / bandCount;
+  for (let i = 0; i < bandCount; i++) {
+    ctx.fillStyle = mowingLines && i % 2 === 0 ? '#1F6D28' : '#298332';
+    ctx.fillRect(0, i * bandH, w, bandH + 2);
+  }
 
-    // Subtle cross-mow directional sheen near central channel
-    const stripeW = w / 14;
-    for (let s = 0; s < 14; s++) {
-      ctx.fillStyle = s % 2 === 0 ? 'rgba(255,255,255,0.032)' : 'rgba(0,0,0,0.02)';
-      ctx.fillRect(s * stripeW, 0, stripeW, h);
-    }
+  // Subtle longitudinal cross-cut sheen across pitch channels
+  const stripeW = w / 14;
+  for (let s = 0; s < 14; s++) {
+    ctx.fillStyle = s % 2 === 0 ? 'rgba(255,255,255,0.026)' : 'rgba(0,0,0,0.022)';
+    ctx.fillRect(s * stripeW, 0, stripeW, h);
+  }
 
-    // Fine organic turf blade texture
-    ctx.fillStyle = 'rgba(255,255,255,0.036)';
-    for (let i = 0; i < 6500; i++) {
-      const gx = Math.random() * w;
-      const gy = Math.random() * h;
-      ctx.fillRect(gx, gy, 1.5, 4.0);
-    }
-    ctx.fillStyle = 'rgba(0,0,0,0.028)';
-    for (let i = 0; i < 6500; i++) {
-      const gx = Math.random() * w;
-      const gy = Math.random() * h;
-      ctx.fillRect(gx, gy, 1.5, 3.2);
-    }
-  } else {
-    // Low Mode: Clean bright flat green turf without mowing lines for fast rendering
-    ctx.fillStyle = '#2A9A45';
-    ctx.fillRect(0, 0, w, h);
+  // Subtle organic turf variation (seeded deterministic patches for lush depth)
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 42; i++) {
+    const px = rand() * w;
+    const py = rand() * h;
+    const rx = (50 + rand() * 140) * scaleFactor;
+    const ry = (70 + rand() * 180) * scaleFactor;
+    const grad = ctx.createRadialGradient(px, py, 2, px, py, Math.max(rx, ry));
+    grad.addColorStop(0, i % 2 === 0 ? 'rgba(54, 152, 62, 0.08)' : 'rgba(18, 72, 28, 0.08)');
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(px - rx, py - ry, rx * 2, ry * 2);
+  }
+
+  // Multi-tone dense natural grass blades for crisp close-up texture
+  ctx.fillStyle = 'rgba(255,255,255,0.036)';
+  for (let i = 0; i < 14000; i++) {
+    ctx.fillRect(rand() * w, rand() * h, 1.4 * scaleFactor, 4.4 * scaleFactor);
+  }
+  ctx.fillStyle = 'rgba(130, 210, 95, 0.045)';
+  for (let i = 0; i < 8000; i++) {
+    ctx.fillRect(rand() * w, rand() * h, 1.2 * scaleFactor, 3.6 * scaleFactor);
+  }
+  ctx.fillStyle = 'rgba(8, 28, 12, 0.042)';
+  for (let i = 0; i < 12000; i++) {
+    ctx.fillRect(rand() * w, rand() * h, 1.4 * scaleFactor, 3.8 * scaleFactor);
   }
 
   const toX = (m: number) => ((m + 35) / 70) * w;
   const toY = (m: number) => ((m + 60) / 120) * h;
 
-  if (mowingLines) {
-    const wearSpots: Array<[number, number, number]> = [
-      [0, 0, 26],
-      [0, -28, 18],
-      [0, 28, 18],
-      [-12, -14, 15],
-      [12, 14, 15],
-    ];
-    for (const [wx, wy, rad] of wearSpots) {
-      const grad = ctx.createRadialGradient(toX(wx), toY(wy), 2, toX(wx), toY(wy), rad);
-      grad.addColorStop(0, 'rgba(116, 108, 60, 0.11)');
-      grad.addColorStop(1, 'rgba(116, 108, 60, 0)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(toX(wx), toY(wy), rad, 0, Math.PI * 2);
-      ctx.fill();
+  // Natural worn brown turf scuff patches around scrum channels, halfway, 22m & try lines
+  const wearSpots: Array<[number, number, number, number]> = [
+    [0, 0, 32, 0.16],
+    [-2.5, -1.5, 22, 0.11],
+    [2.5, 1.5, 22, 0.11],
+    [0, -28, 26, 0.14],
+    [0, 28, 26, 0.14],
+    [-14, -28, 18, 0.1],
+    [14, 28, 18, 0.1],
+    [-12, -14, 17, 0.12],
+    [12, 14, 17, 0.12],
+    [0, -49.5, 28, 0.17],
+    [0, 49.5, 28, 0.17],
+    [-14, -49.5, 20, 0.13],
+    [14, 49.5, 20, 0.13],
+    [-4, -22, 14, 0.09],
+    [4, 22, 14, 0.09],
+  ];
+  for (const [wx, wy, rad, alpha] of wearSpots) {
+    const cx = toX(wx);
+    const cy = toY(wy);
+    const rPx = rad * scaleFactor;
+    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, rPx);
+    grad.addColorStop(0, `rgba(102, 76, 42, ${alpha})`);
+    grad.addColorStop(0.55, `rgba(108, 82, 46, ${alpha * 0.55})`);
+    grad.addColorStop(1, 'rgba(108, 82, 46, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle mud/cleat flecks inside worn zone
+    ctx.fillStyle = 'rgba(72, 50, 26, 0.16)';
+    for (let f = 0; f < 22; f++) {
+      const a = rand() * Math.PI * 2;
+      const d = rand() * rPx * 0.65;
+      ctx.fillRect(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 2.2 * scaleFactor, 3.2 * scaleFactor);
     }
   }
 
-  // Subtle in-goal differentiation (Z in [-60,-50] and [50,60]) keeping turf bright
-  ctx.fillStyle = 'rgba(12, 54, 24, 0.14)';
+  // Subtle in-goal differentiation (Z in [-60,-50] and [50,60])
+  ctx.fillStyle = 'rgba(10, 48, 22, 0.14)';
   ctx.fillRect(0, 0, w, toY(-50));
   ctx.fillRect(0, toY(50), w, h - toY(50));
 
   // Center pitch Vusani Holdings turf watermark
-  const scaleFactor = w / 1024;
   ctx.save();
   ctx.translate(toX(0), toY(0));
   ctx.scale(scaleFactor, scaleFactor);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = '800 44px "Barlow Condensed", sans-serif';
   ctx.fillText('VUSANI HOLDINGS', 0, -18);
   ctx.font = '700 22px "Barlow Condensed", sans-serif';
-  ctx.fillStyle = 'rgba(250, 204, 21, 0.34)';
+  ctx.fillStyle = 'rgba(250, 204, 21, 0.36)';
   ctx.fillText('MALACHI RUGBY LEAGUE', 0, 20);
   ctx.restore();
 
   // Bright pure-white pitch markings
   ctx.strokeStyle = '#FFFFFF';
   ctx.fillStyle = '#FFFFFF';
-  ctx.lineWidth = Math.max(2.5, 4.8 * scaleFactor);
+  ctx.lineWidth = Math.max(3, 4.8 * scaleFactor);
 
   // Outer perimeter (touchlines & dead-ball lines)
-  ctx.strokeRect(2, 2, w - 4, h - 4);
+  ctx.strokeRect(2 * scaleFactor, 2 * scaleFactor, w - 4 * scaleFactor, h - 4 * scaleFactor);
 
-  // Solid transverse lines: Try lines (±50), 22m lines (±28), Halfway (0)
+  // Solid transverse lines: Try lines (±50, thickest), 22m lines (±28), Halfway (0)
   const solidZ = [-50, -28, 0, 28, 50];
   for (const z of solidZ) {
     const py = toY(z);
     ctx.beginPath();
-    ctx.lineWidth = (z === 0 || Math.abs(z) === 50 ? 5.8 : 4.2) * scaleFactor;
+    ctx.lineWidth = (Math.abs(z) === 50 ? 6.6 : z === 0 ? 5.6 : 4.4) * scaleFactor;
     ctx.moveTo(0, py);
     ctx.lineTo(w, py);
     ctx.stroke();
@@ -133,7 +167,7 @@ export function createRugbyPitchTexture(
 
   // Dashed 10m lines (±10) and 5m-from-try lines (±45)
   const dashedZ = [-45, -10, 10, 45];
-  ctx.lineWidth = 3.6 * scaleFactor;
+  ctx.lineWidth = 3.8 * scaleFactor;
   for (const z of dashedZ) {
     const py = toY(z);
     ctx.setLineDash([18 * scaleFactor, 16 * scaleFactor]);
@@ -162,7 +196,7 @@ export function createRugbyPitchTexture(
 
   // Turf yardage numerals
   ctx.font = `800 ${Math.round(32 * scaleFactor)}px "Barlow Condensed", sans-serif`;
-  ctx.fillStyle = 'rgba(255,255,255,0.68)';
+  ctx.fillStyle = 'rgba(255,255,255,0.72)';
   ctx.textAlign = 'center';
   for (const [z, label] of [
     [-28, '22'],
@@ -179,6 +213,326 @@ export function createRugbyPitchTexture(
   return applyTextureDefaults(tex, maxAnisotropy, true);
 }
 
+/**
+ * Generates linear PBR roughness & bump maps for turf micro-depth and rain puddles/sheen.
+ */
+export function createPitchSurfaceMaps(
+  maxAnisotropy: number,
+  isWet: boolean
+): { roughnessMap: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+  const w = 512;
+  const h = 1024;
+
+  // Roughness canvas (darker = glossier wet reflection, lighter = matte grass)
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = w;
+  rCanvas.height = h;
+  const rCtx = rCanvas.getContext('2d')!;
+
+  const bandCount = 24;
+  const bandH = h / bandCount;
+  for (let i = 0; i < bandCount; i++) {
+    if (isWet) {
+      rCtx.fillStyle = i % 2 === 0 ? '#525252' : '#646464';
+    } else {
+      rCtx.fillStyle = i % 2 === 0 ? '#b8b8b8' : '#cfcfcf';
+    }
+    rCtx.fillRect(0, i * bandH, w, bandH + 1);
+  }
+
+  let seed = 4242;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  if (isWet) {
+    // Organic rain puddles reflecting floodlights & sky
+    for (let i = 0; i < 34; i++) {
+      const px = rand() * w;
+      const py = rand() * h;
+      const rad = 18 + rand() * 52;
+      const g = rCtx.createRadialGradient(px, py, 2, px, py, rad);
+      g.addColorStop(0, 'rgba(26, 26, 26, 0.85)');
+      g.addColorStop(0.65, 'rgba(46, 46, 46, 0.45)');
+      g.addColorStop(1, 'rgba(80, 80, 80, 0)');
+      rCtx.fillStyle = g;
+      rCtx.beginPath();
+      rCtx.arc(px, py, rad, 0, Math.PI * 2);
+      rCtx.fill();
+    }
+  }
+
+  // Bump canvas (vertical blade grain + worn scrimmage hollows)
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = w;
+  bCanvas.height = h;
+  const bCtx = bCanvas.getContext('2d')!;
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+
+  bCtx.fillStyle = 'rgba(210, 210, 210, 0.28)';
+  for (let i = 0; i < 9000; i++) {
+    bCtx.fillRect(rand() * w, rand() * h, 1.2, 3.0);
+  }
+  bCtx.fillStyle = 'rgba(50, 50, 50, 0.25)';
+  for (let i = 0; i < 8000; i++) {
+    bCtx.fillRect(rand() * w, rand() * h, 1.2, 2.5);
+  }
+
+  return {
+    roughnessMap: applyTextureDefaults(new THREE.CanvasTexture(rCanvas), maxAnisotropy, false),
+    bumpMap: applyTextureDefaults(new THREE.CanvasTexture(bCanvas), maxAnisotropy, false),
+  };
+}
+
+/**
+ * Generates an atmospheric gradient sky-dome texture for day, dusk, night, overcast & rain.
+ */
+export function createSkyDomeTexture(
+  timeOfDay: 'day' | 'dusk' | 'night',
+  weather: 'clear' | 'overcast' | 'rain'
+): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  if (timeOfDay === 'day') {
+    if (weather === 'clear') {
+      grad.addColorStop(0.0, '#1D5EA8');
+      grad.addColorStop(0.32, '#4E97D9');
+      grad.addColorStop(0.54, '#A8D4F5');
+      grad.addColorStop(0.68, '#D9EEFB');
+      grad.addColorStop(1.0, '#1C3E22');
+    } else {
+      grad.addColorStop(0.0, '#374754');
+      grad.addColorStop(0.36, '#586A78');
+      grad.addColorStop(0.58, '#7A8C99');
+      grad.addColorStop(1.0, '#1D2F23');
+    }
+  } else if (timeOfDay === 'dusk') {
+    grad.addColorStop(0.0, '#111936');
+    grad.addColorStop(0.28, '#2C325C');
+    grad.addColorStop(0.45, weather === 'clear' ? '#8C4866' : '#4E4B63');
+    grad.addColorStop(0.55, weather === 'clear' ? '#EC8F4E' : '#6B5B6E');
+    grad.addColorStop(0.63, weather === 'clear' ? '#FDE68A' : '#585866');
+    grad.addColorStop(1.0, '#122118');
+  } else {
+    grad.addColorStop(0.0, '#030712');
+    grad.addColorStop(0.35, '#091224');
+    grad.addColorStop(0.54, '#132440');
+    grad.addColorStop(0.64, '#1D334E');
+    grad.addColorStop(1.0, '#07120C');
+  }
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  let seed = 8812;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Subtle stars at clear night/dusk zenith
+  if (timeOfDay === 'night' && weather === 'clear') {
+    for (let i = 0; i < 160; i++) {
+      const sx = rand() * w;
+      const sy = rand() * h * 0.36;
+      const a = 0.25 + rand() * 0.55;
+      ctx.fillStyle = `rgba(255, 255, 255, ${a})`;
+      ctx.fillRect(sx, sy, 1.4, 1.4);
+    }
+  }
+
+  // Atmospheric cloud streaks in upper hemisphere
+  const cloudCount = weather === 'clear' ? 18 : 34;
+  for (let i = 0; i < cloudCount; i++) {
+    const cx = rand() * w;
+    const cy = h * (0.14 + rand() * 0.32);
+    const rx = 28 + rand() * 78;
+    const ry = 5 + rand() * 14;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const cg = ctx.createRadialGradient(0, 0, 1, 0, 0, rx);
+    const col =
+      timeOfDay === 'dusk'
+        ? weather === 'clear'
+          ? 'rgba(253, 186, 116, 0.22)'
+          : 'rgba(130, 130, 150, 0.22)'
+        : timeOfDay === 'night'
+        ? 'rgba(56, 82, 122, 0.16)'
+        : weather === 'clear'
+        ? 'rgba(255, 255, 255, 0.22)'
+        : 'rgba(200, 212, 224, 0.18)';
+    cg.addColorStop(0, col);
+    cg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates crisp upper roof fascia branding displaying all official league sponsors.
+ */
+export function createRoofFasciaSponsorTexture(
+  teamLabel: string,
+  primaryHex: string,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 2048;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#09150F';
+  ctx.fillRect(0, 0, 2048, 128);
+  ctx.fillStyle = primaryHex;
+  ctx.fillRect(0, 0, 2048, 14);
+  ctx.fillStyle = '#D6AA45';
+  ctx.fillRect(0, 114, 2048, 14);
+
+  const items = [
+    teamLabel.toUpperCase(),
+    'VUSANI HOLDINGS',
+    'MALACHI RUGBY LEAGUE',
+    'VUSANI BANKING',
+    'RISE FOUNDATION',
+    'MALACHI FOUNDATION',
+    'VUSANI YOUTH MOVEMENT',
+    'VUSANI BUSINESS ASSISTANT',
+    'VUSANI CONSTRUCTION',
+  ];
+  const slotW = 2048 / items.length;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  items.forEach((txt, i) => {
+    const cx = i * slotW + slotW * 0.5;
+    ctx.fillStyle = i % 2 === 0 ? '#FFFFFF' : '#D6AA45';
+    ctx.font = '800 22px "Barlow Condensed", sans-serif';
+    ctx.fillText(txt, cx, 64);
+    if (i > 0) {
+      ctx.fillStyle = 'rgba(214, 170, 69, 0.35)';
+      ctx.fillRect(i * slotW, 24, 2, 80);
+    }
+  });
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  return applyTextureDefaults(tex, maxAnisotropy, true);
+}
+
+/**
+ * Generates a player tunnel entrance portal graphic.
+ */
+export function createTunnelBannerTexture(
+  teamName: string,
+  primaryHex: string,
+  maxAnisotropy: number
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#09130D';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.fillStyle = primaryHex;
+  ctx.fillRect(0, 0, 512, 16);
+  ctx.strokeStyle = '#D6AA45';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 504, 120);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#D6AA45';
+  ctx.font = '800 24px "Barlow Condensed", sans-serif';
+  ctx.fillText('VUSANI HOLDINGS · PLAYERS TUNNEL', 256, 46);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 32px "Barlow Condensed", sans-serif';
+  ctx.fillText(teamName.toUpperCase(), 256, 88);
+
+  return applyTextureDefaults(new THREE.CanvasTexture(canvas), maxAnisotropy, true);
+}
+
+export interface JumboScreenState {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+  homeCode: string;
+  homePrimary: string;
+  awayCode: string;
+  awayPrimary: string;
+  stadiumName: string;
+}
+
+export function updateJumboScreenCanvas(
+  jumbo: JumboScreenState,
+  homeScore: number,
+  awayScore: number,
+  clockSeconds: number,
+  half: 1 | 2
+): void {
+  const { ctx, texture, homeCode, homePrimary, awayCode, awayPrimary, stadiumName } = jumbo;
+
+  ctx.fillStyle = '#06110B';
+  ctx.fillRect(0, 0, 512, 192);
+  ctx.strokeStyle = '#D6AA45';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 504, 184);
+
+  ctx.fillStyle = homePrimary;
+  ctx.fillRect(14, 14, 150, 114);
+  ctx.fillStyle = awayPrimary;
+  ctx.fillRect(348, 14, 150, 114);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 30px "Barlow Condensed", sans-serif';
+  ctx.fillText(homeCode, 89, 42);
+  ctx.fillText(awayCode, 423, 42);
+
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '800 56px "Barlow Condensed", sans-serif';
+  ctx.fillText(String(homeScore), 89, 92);
+  ctx.fillText(String(awayScore), 423, 92);
+
+  const mins = Math.floor(clockSeconds / 60);
+  const secs = Math.floor(clockSeconds % 60);
+  const clockStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 42px "Barlow Condensed", sans-serif';
+  ctx.fillText(clockStr, 256, 56);
+  ctx.fillStyle = '#D6AA45';
+  ctx.font = '800 20px "Barlow Condensed", sans-serif';
+  ctx.fillText(`${half === 1 ? '1ST HALF' : '2ND HALF'} · MALACHI LEAGUE`, 256, 98);
+
+  ctx.fillStyle = '#0B2316';
+  ctx.fillRect(14, 138, 484, 40);
+  ctx.fillStyle = '#FACC15';
+  ctx.font = '700 18px "Barlow Condensed", sans-serif';
+  ctx.fillText(`${stadiumName.toUpperCase()} · VUSANI HOLDINGS`, 256, 159);
+
+  texture.needsUpdate = true;
+}
+
 export function createJumboScreenTexture(
   homeCode: string,
   homePrimary: string,
@@ -191,39 +545,46 @@ export function createJumboScreenTexture(
   canvas.width = 512;
   canvas.height = 192;
   const ctx = canvas.getContext('2d')!;
+  const texture = applyTextureDefaults(new THREE.CanvasTexture(canvas), maxAnisotropy, true);
+  const state: JumboScreenState = {
+    canvas,
+    ctx,
+    texture,
+    homeCode,
+    homePrimary,
+    awayCode,
+    awayPrimary,
+    stadiumName,
+  };
+  updateJumboScreenCanvas(state, 0, 0, 0, 1);
+  return texture;
+}
 
-  ctx.fillStyle = '#06110B';
-  ctx.fillRect(0, 0, 512, 192);
-  ctx.strokeStyle = '#D4AF37';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(4, 4, 504, 184);
-
-  ctx.fillStyle = homePrimary;
-  ctx.fillRect(14, 14, 150, 114);
-  ctx.fillStyle = awayPrimary;
-  ctx.fillRect(348, 14, 150, 114);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = '800 54px "Barlow Condensed", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(homeCode, 89, 72);
-  ctx.fillText(awayCode, 423, 72);
-
-  ctx.fillStyle = '#FACC15';
-  ctx.font = '800 26px "Barlow Condensed", sans-serif';
-  ctx.fillText('TEST MATCH', 256, 52);
-  ctx.fillStyle = '#E5E7EB';
-  ctx.font = '700 20px "Barlow Condensed", sans-serif';
-  ctx.fillText('15-A-SIDE RUGBY UNION', 256, 92);
-
-  ctx.fillStyle = '#0B2316';
-  ctx.fillRect(14, 138, 484, 40);
-  ctx.fillStyle = '#FACC15';
-  ctx.font = '700 20px "Barlow Condensed", sans-serif';
-  ctx.fillText(stadiumName.toUpperCase(), 256, 159);
-
-  return applyTextureDefaults(new THREE.CanvasTexture(canvas), maxAnisotropy, true);
+export function createJumboScreenState(
+  homeCode: string,
+  homePrimary: string,
+  awayCode: string,
+  awayPrimary: string,
+  stadiumName: string,
+  maxAnisotropy: number
+): JumboScreenState {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 192;
+  const ctx = canvas.getContext('2d')!;
+  const texture = applyTextureDefaults(new THREE.CanvasTexture(canvas), maxAnisotropy, true);
+  const state: JumboScreenState = {
+    canvas,
+    ctx,
+    texture,
+    homeCode,
+    homePrimary,
+    awayCode,
+    awayPrimary,
+    stadiumName,
+  };
+  updateJumboScreenCanvas(state, 0, 0, 0, 1);
+  return state;
 }
 
 /**
@@ -273,10 +634,27 @@ export function createJerseyFaceTextures(
       ctx.restore();
     }
 
-    // Subtle fabric weave
-    ctx.fillStyle = 'rgba(255,255,255,0.03)';
-    for (let y = 0; y < h; y += 6) {
+    // Subtle breathable rugby weave + diagonal/vertical chest & torso cloth fold shading
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    for (let y = 0; y < h; y += 5) {
       ctx.fillRect(0, y, w, 1);
+    }
+    const chestGrad = ctx.createLinearGradient(0, 0, 0, h);
+    chestGrad.addColorStop(0, 'rgba(255,255,255,0.09)');
+    chestGrad.addColorStop(0.38, 'rgba(255,255,255,0.01)');
+    chestGrad.addColorStop(0.75, 'rgba(0,0,0,0.08)');
+    chestGrad.addColorStop(1, 'rgba(0,0,0,0.18)');
+    ctx.fillStyle = chestGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle fabric crease folds near ribs/waist
+    ctx.strokeStyle = 'rgba(0,0,0,0.14)';
+    ctx.lineWidth = 3;
+    for (const fy of [0.58, 0.72, 0.84]) {
+      ctx.beginPath();
+      ctx.moveTo(w * 0.14, h * fy);
+      ctx.quadraticCurveTo(w * 0.5, h * (fy + 0.03), w * 0.86, h * (fy - 0.01));
+      ctx.stroke();
     }
     // Collar V trim
     ctx.fillStyle = kit.collar;
@@ -480,55 +858,89 @@ export function createFlagTexture(
 }
 
 /**
- * Generates a realistic 4-panel leather rugby ball texture with stitched laces and Zimbabwe gold trim.
+ * Generates a realistic 4-panel white match rugby ball texture with VUSANI HOLDINGS branding, Zimbabwe green/gold trim & high-contrast laces.
  */
 export function createRugbyBallTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
+  canvas.width = 1024;
+  canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Off-white match leather base with subtle grain
-  ctx.fillStyle = '#F4F6F4';
-  ctx.fillRect(0, 0, 512, 256);
+  // Clean pearl-white match leather base with subtle shading towards seams
+  const ballGrad = ctx.createLinearGradient(0, 0, 0, 512);
+  ballGrad.addColorStop(0, '#E8ECEF');
+  ballGrad.addColorStop(0.25, '#FFFFFF');
+  ballGrad.addColorStop(0.5, '#F8FAFC');
+  ballGrad.addColorStop(0.75, '#FFFFFF');
+  ballGrad.addColorStop(1, '#E2E8F0');
+  ctx.fillStyle = ballGrad;
+  ctx.fillRect(0, 0, 1024, 512);
 
-  // Subtle dimpled grip dots across panels
-  ctx.fillStyle = 'rgba(15, 23, 20, 0.08)';
-  for (let y = 10; y < 246; y += 8) {
-    for (let x = 8; x < 504; x += 8) {
-      ctx.fillRect(x + ((y / 8) % 2) * 3, y, 2, 2);
+  // Subtle moulded rubber grip dimples for realistic texture without muddying the white
+  ctx.fillStyle = 'rgba(100, 116, 139, 0.14)';
+  for (let y = 12; y < 500; y += 12) {
+    for (let x = 12; x < 1012; x += 12) {
+      ctx.fillRect(x + ((y / 12) % 2) * 5, y, 3.2, 3.2);
     }
   }
 
-  // 4-panel seams
-  ctx.strokeStyle = 'rgba(20, 32, 25, 0.42)';
-  ctx.lineWidth = 3;
-  for (const sy of [64, 128, 192]) {
+  // Dark green & gold tip bands at both ends of the rugby ball (left/right U gradient poles)
+  ctx.fillStyle = '#123D2A';
+  ctx.fillRect(0, 0, 135, 512);
+  ctx.fillRect(889, 0, 135, 512);
+  ctx.fillStyle = '#D6AA45';
+  ctx.fillRect(135, 0, 18, 512);
+  ctx.fillRect(871, 0, 18, 512);
+
+  // Crisp 4-panel dark seams
+  ctx.strokeStyle = 'rgba(16, 24, 20, 0.55)';
+  ctx.lineWidth = 4;
+  for (const sy of [128, 256, 384]) {
     ctx.beginPath();
     ctx.moveTo(0, sy);
-    ctx.lineTo(512, sy);
+    ctx.lineTo(1024, sy);
     ctx.stroke();
   }
 
-  // Green & Gold championship end-bands and branding stripe
-  ctx.fillStyle = '#0E5A36';
-  ctx.fillRect(0, 108, 512, 16);
-  ctx.fillStyle = '#D4AF37';
-  ctx.fillRect(0, 124, 512, 6);
+  // Bold "VUSANI HOLDINGS" sponsor typography printed across opposite main panels
+  const drawSponsorPanel = (centerY: number) => {
+    ctx.save();
+    ctx.translate(512, centerY);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
 
-  // Stitched laces on top seam
-  ctx.strokeStyle = '#1E293B';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(196, 64);
-  ctx.lineTo(316, 64);
-  ctx.stroke();
-  ctx.strokeStyle = '#FFFFFF';
+    // Gold accent rule above & below
+    ctx.fillStyle = '#D6AA45';
+    ctx.fillRect(-195, -28, 390, 4);
+    ctx.fillRect(-195, 24, 390, 4);
+
+    ctx.fillStyle = '#101010';
+    ctx.font = '900 44px "Barlow Condensed", Arial, sans-serif';
+    ctx.fillText('VUSANI HOLDINGS', 0, -2);
+    ctx.restore();
+  };
+
+  drawSponsorPanel(192);
+  drawSponsorPanel(320);
+  drawSponsorPanel(448);
+
+  // High-contrast stitched lace placket along top seam (y=64)
+  ctx.fillStyle = '#123D2A';
+  ctx.fillRect(360, 44, 304, 40);
+  ctx.strokeStyle = '#D6AA45';
   ctx.lineWidth = 3;
-  for (let lx = 206; lx <= 306; lx += 16) {
+  ctx.strokeRect(360, 44, 304, 40);
+
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(380, 64);
+  ctx.lineTo(644, 64);
+  ctx.stroke();
+  for (let lx = 398; lx <= 626; lx += 28) {
     ctx.beginPath();
-    ctx.moveTo(lx, 54);
-    ctx.lineTo(lx, 74);
+    ctx.moveTo(lx, 49);
+    ctx.lineTo(lx, 79);
     ctx.stroke();
   }
 

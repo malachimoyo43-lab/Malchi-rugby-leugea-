@@ -7,15 +7,17 @@ import {
   PlayerProfile,
   SaveState,
   TeamData,
+  TeamTactics,
   TimeOfDay,
   TournamentFixture,
   TrainingDrillType,
   WeatherCondition,
 } from './types/rugby';
-import { INITIAL_TEAMS, getTeamById } from './data/teams';
+import { INITIAL_TEAMS, deriveTeamTactics, getTeamById, isDerbyMatch } from './data/teams';
 import {
   createDefaultSaveState,
   createInitialTournaments,
+  createSchoolsTournamentState,
   getCareerStageLabel,
   loadSaveState,
   persistSaveState,
@@ -117,6 +119,15 @@ const INITIAL_HUD: MatchHudSnapshot = {
   bannerEvent: null,
   playerOfTheMatch: '',
   activeSetPlay: 'standard',
+  passDistanceMode: 'short',
+  homeTactics: INITIAL_TEAMS[0].tactics,
+  scrumPlay: 'flash_10',
+  lineoutCombo: 'off_top',
+  kickHeightMode: 'high',
+  kickoffReady: false,
+  kickoffZone: 'deep_center',
+  awaitingTouchTarget: false,
+  touchTargetMode: 'penalty',
 };
 
 export default function App() {
@@ -125,7 +136,16 @@ export default function App() {
   const audioRef = useRef<AudioEngine | null>(null);
 
   const [saveState, setSaveState] = useState<SaveState>(() => loadSaveState());
-  const [teams, setTeams] = useState<TeamData[]>(() => INITIAL_TEAMS);
+  const [teams, setTeams] = useState<TeamData[]>(() => {
+    const initialSave = loadSaveState();
+    const overrides = initialSave.teamTacticsOverrides ?? {};
+    const baseList = initialSave.customSchool
+      ? [...INITIAL_TEAMS, initialSave.customSchool]
+      : INITIAL_TEAMS;
+    return baseList.map((t) =>
+      overrides[t.id] ? { ...t, tactics: deriveTeamTactics(overrides[t.id]) } : t
+    );
+  });
   const [homeTeamId, setHomeTeamId] = useState('zimbabwe');
   const [awayTeamId, setAwayTeamId] = useState('south_africa');
   const [screen, setScreen] = useState<ActiveScreen>('title');
@@ -149,6 +169,7 @@ export default function App() {
   const [matchInstanceKey, setMatchInstanceKey] = useState(1);
   const [activeHomeTeamOverride, setActiveHomeTeamOverride] = useState<TeamData | null>(null);
   const [trainingScore, setTrainingScore] = useState(0);
+  const [savedNoticeVisible, setSavedNoticeVisible] = useState(false);
 
   // Refs for keyboard loop access without re-mounting WebGL
   const screenRef = useRef(screen);
@@ -159,8 +180,22 @@ export default function App() {
   hudPhaseRef.current = hud.phase;
   const heldKeysRef = useRef<Set<string>>(new Set());
 
-  const updateSave = useCallback((updater: (prev: SaveState) => SaveState) => {
+  const showSavedNotice = useCallback(() => {
+    setSavedNoticeVisible(true);
+    window.setTimeout(() => setSavedNoticeVisible(false), 2200);
+  }, []);
+
+  const updateSave = useCallback((updater: (prev: SaveState) => SaveState, notify = false) => {
     setSaveState((prev) => persistSaveState(updater(prev)));
+    if (notify) showSavedNotice();
+  }, [showSavedNotice]);
+
+  const playUiTap = useCallback(() => {
+    audioRef.current?.playUiClick('tap');
+  }, []);
+
+  const playUiConfirm = useCallback(() => {
+    audioRef.current?.playUiClick('confirm');
   }, []);
 
   // Initialize Three.js RugbyEngine once on mount
@@ -258,6 +293,7 @@ export default function App() {
               ? {
                   ...p,
                   name: car.playerName.trim() || p.name,
+                  age: car.age,
                   overall: car.overall,
                   attributes: { ...car.attributes },
                   appearance: {
@@ -344,10 +380,12 @@ export default function App() {
         if (!eng) return;
         if (e.code === 'KeyQ') eng.triggerPass('left');
         else if (e.code === 'KeyE') eng.triggerPass('right');
+        else if (e.code === 'KeyJ') eng.togglePassDistanceMode();
         else if (e.code === 'KeyR') eng.triggerKick('punt');
         else if (e.code === 'KeyB') eng.triggerKick('touch');
         else if (e.code === 'KeyT') eng.triggerKick('grubber');
         else if (e.code === 'KeyG') eng.triggerKick('drop');
+        else if (e.code === 'KeyH') eng.toggleKickHeightMode();
         else if (e.code === 'Space') eng.triggerAction();
         else if (e.code === 'KeyF') eng.triggerRuckOrSwitch();
         else if (e.code === 'KeyV') eng.triggerFend();
@@ -425,20 +463,62 @@ export default function App() {
           }
         }
 
+        let nextCareer = prev.career;
+        if (activeMatchOrigin.type === 'career') {
+          const car = prev.career;
+          const opp = getTeamById(teams, awayTeamId);
+          const tries = stats.homeTries;
+          const tackles = stats.homeTackles;
+          const nextMatches = car.matchesPlayed + 1;
+          const attrA: keyof CareerProfile['attributes'] =
+            tries > 0 ? 'speed' : tackles >= 5 ? 'tackling' : 'handling';
+          const attrB: keyof CareerProfile['attributes'] =
+            car.positionNumber <= 8 ? 'strength' : 'kicking';
+          const boostA = won || tries > 0 ? 2 : 1;
+          const boostB = 1;
+          const nextAttrs = {
+            ...car.attributes,
+            [attrA]: Math.min(99, car.attributes[attrA] + boostA),
+            [attrB]: Math.min(99, car.attributes[attrB] + boostB),
+          };
+          const nextOverall = Math.round(
+            (nextAttrs.speed +
+              nextAttrs.tackling +
+              nextAttrs.strength +
+              nextAttrs.handling +
+              nextAttrs.positioning +
+              nextAttrs.decisionMaking) /
+              6
+          );
+          const formatAttr = (k: string) => k.charAt(0).toUpperCase() + k.slice(1);
+          const headline =
+            car.stage === 'school'
+              ? `Age ${car.age} · ${
+                  tries > 0
+                    ? `You scored ${tries} ${tries === 1 ? 'try' : 'tries'}`
+                    : `${won ? 'Big win' : 'Strong shift'}`
+                } vs ${opp.shortName} (${stats.homeScore}-${stats.awayScore}) — Zimbabwe Sables scouts are watching you! (${formatAttr(attrA)} +${boostA}, ${formatAttr(attrB)} +${boostB})`
+              : `Age ${car.age} · ${won ? 'Victory' : 'Battle'} vs ${opp.shortName} (${stats.homeScore}-${stats.awayScore}) with ${tries} tries & ${tackles} team tackles. (${formatAttr(attrA)} +${boostA}, ${formatAttr(attrB)} +${boostB})`;
+
+          nextCareer = {
+            ...car,
+            xp: car.xp + earnedXp,
+            matchesPlayed: nextMatches,
+            triesScored: car.triesScored + tries,
+            tacklesMade: car.tacklesMade + tackles,
+            trophiesWon:
+              car.stage === 'world_cup' && won ? car.trophiesWon + 1 : car.trophiesWon,
+            overall: nextOverall,
+            attributes: nextAttrs,
+            storyFeed: [headline, ...(car.storyFeed ?? [])].slice(0, 14),
+          };
+        }
+
         return {
           ...prev,
           credits: prev.credits + rewardCr,
           tournaments: nextTournaments,
-          career:
-            activeMatchOrigin.type === 'career'
-              ? {
-                  ...prev.career,
-                  xp: prev.career.xp + earnedXp,
-                  matchesPlayed: prev.career.matchesPlayed + 1,
-                  triesScored: prev.career.triesScored + stats.homeTries,
-                  tacklesMade: prev.career.tacklesMade + stats.homeTackles,
-                }
-              : prev.career,
+          career: nextCareer,
           lifetimeStats: {
             matchesPlayed: prev.lifetimeStats.matchesPlayed + 1,
             wins: prev.lifetimeStats.wins + (won ? 1 : 0),
@@ -449,7 +529,7 @@ export default function App() {
             tacklesMade: prev.lifetimeStats.tacklesMade + stats.homeTackles,
           },
         };
-      });
+      }, true);
     }
 
     setIsPaused(false);
@@ -492,8 +572,95 @@ export default function App() {
     });
   };
 
+  const handleSimulateRound = (tournamentId: string) => {
+    updateSave((prev) => {
+      let tourney = prev.tournaments[tournamentId];
+      if (!tourney) return prev;
+      const nextUnplayed = tourney.fixtures.find((f) => !f.played);
+      if (!nextUnplayed) return prev;
+      const targetRound = nextUnplayed.round;
+      for (const fix of tourney.fixtures) {
+        if (!fix.played && fix.round === targetRound) {
+          const hTeam = getTeamById(teams, fix.homeTeamId);
+          const aTeam = getTeamById(teams, fix.awayTeamId);
+          const hPts = Math.max(
+            5,
+            Math.round(14 + (hTeam.rating - aTeam.rating) * 0.65 + Math.random() * 20)
+          );
+          const aPts = Math.max(
+            3,
+            Math.round(12 + (aTeam.rating - hTeam.rating) * 0.65 + Math.random() * 18)
+          );
+          tourney = applyFixtureResult(tourney, fix.id, hPts, aPts);
+        }
+      }
+      return {
+        ...prev,
+        tournaments: {
+          ...prev.tournaments,
+          [tournamentId]: tourney,
+        },
+      };
+    });
+  };
+
+  const handleSaveCustomSchool = (school: TeamData) => {
+    playUiConfirm();
+    setTeams((prev) => {
+      const exists = prev.some((t) => t.id === school.id);
+      return exists
+        ? prev.map((t) => (t.id === school.id ? school : t))
+        : [...prev, school];
+    });
+    updateSave((prev) => {
+      const schoolsTourney = prev.tournaments.zim_schools_league;
+      const hasAnyPlayed = schoolsTourney?.fixtures.some((f) => f.played);
+      const nextSchools = !schoolsTourney || !hasAnyPlayed
+        ? createSchoolsTournamentState(true)
+        : schoolsTourney.standings.some((s) => s.teamId === school.id)
+        ? schoolsTourney
+        : {
+            ...schoolsTourney,
+            standings: [
+              ...schoolsTourney.standings,
+              {
+                teamId: school.id,
+                played: 0,
+                won: 0,
+                drawn: 0,
+                lost: 0,
+                pointsFor: 0,
+                pointsAgainst: 0,
+                bonusPoints: 0,
+                tablePoints: 0,
+              },
+            ],
+            fixtures: [
+              ...schoolsTourney.fixtures,
+              ...schoolsTourney.standings.map((s, idx) => ({
+                id: `zs_custom_${idx + 1}`,
+                round: `Round ${12 + Math.floor(idx / 4)}`,
+                homeTeamId: idx % 2 === 0 ? school.id : s.teamId,
+                awayTeamId: idx % 2 === 0 ? s.teamId : school.id,
+                played: false,
+                stage: 'regular' as const,
+                isDerby: false,
+              })),
+            ],
+          };
+      return {
+        ...prev,
+        customSchool: school,
+        tournaments: {
+          ...prev.tournaments,
+          zim_schools_league: nextSchools,
+        },
+      };
+    }, true);
+  };
+
   const handleResetTournament = (tournamentId: string) => {
-    const fresh = createInitialTournaments();
+    const fresh = createInitialTournaments(Boolean(saveState.customSchool));
     if (!fresh[tournamentId]) return;
     updateSave((prev) => ({
       ...prev,
@@ -501,9 +668,38 @@ export default function App() {
     }));
   };
 
+  const handleUpdateTeamTactics = useCallback(
+    (teamId: string, nextTactics: TeamTactics) => {
+      const normalized = deriveTeamTactics(nextTactics);
+      setTeams((prev) =>
+        prev.map((t) => (t.id === teamId ? { ...t, tactics: normalized } : t))
+      );
+      setActiveHomeTeamOverride((prev) =>
+        prev && prev.id === teamId ? { ...prev, tactics: normalized } : prev
+      );
+      updateSave((prev) => ({
+        ...prev,
+        teamTacticsOverrides: {
+          ...(prev.teamTacticsOverrides ?? {}),
+          [teamId]: normalized,
+        },
+      }));
+      if (teamId === homeTeamId) {
+        engineRef.current?.updateTeamTactics('home', normalized);
+      } else if (teamId === awayTeamId) {
+        engineRef.current?.updateTeamTactics('away', normalized);
+      }
+    },
+    [homeTeamId, awayTeamId, updateSave]
+  );
+
   const homeTeam = activeHomeTeamOverride ?? getTeamById(teams, homeTeamId);
   const awayTeam = getTeamById(teams, awayTeamId);
-  const careerMeta = getCareerStageLabel(saveState.career.stage);
+  const careerMeta = getCareerStageLabel(
+    saveState.career.stage,
+    saveState.career.schoolTeamId,
+    teams
+  );
 
   return (
     <div
@@ -542,22 +738,45 @@ export default function App() {
           settings={saveState.settings}
           credits={saveState.credits}
           careerSummary={`${careerMeta.title} · ${saveState.career.playerName}`}
-          onSelectHomeTeam={setHomeTeamId}
-          onSelectAwayTeam={setAwayTeamId}
-          onUpdateMatchConditions={(timeOfDay: TimeOfDay, weather: WeatherCondition) =>
+          kickHeightMode={hud.kickHeightMode}
+          onSelectHomeTeam={(id) => {
+            playUiTap();
+            setHomeTeamId(id);
+          }}
+          onSelectAwayTeam={(id) => {
+            playUiTap();
+            setAwayTeamId(id);
+          }}
+          onUpdateHomeTactics={(tactics) => {
+            playUiTap();
+            handleUpdateTeamTactics(homeTeamId, tactics);
+          }}
+          onUpdateMatchConditions={(timeOfDay: TimeOfDay, weather: WeatherCondition) => {
+            playUiTap();
             updateSave((prev) => ({
               ...prev,
               settings: { ...prev.settings, timeOfDay, weather },
-            }))
-          }
-          onUpdateHalfMinutes={(matchHalfMinutes: 1 | 2 | 3) =>
+            }));
+          }}
+          onUpdateHalfMinutes={(matchHalfMinutes: 1 | 2 | 3) => {
+            playUiTap();
             updateSave((prev) => ({
               ...prev,
               settings: { ...prev.settings, matchHalfMinutes },
-            }))
-          }
-          onStartQuickMatch={handleStartQuickMatch}
-          onNavigate={setScreen}
+            }));
+          }}
+          onToggleKickHeight={() => {
+            playUiTap();
+            engineRef.current?.toggleKickHeightMode();
+          }}
+          onStartQuickMatch={() => {
+            playUiConfirm();
+            handleStartQuickMatch();
+          }}
+          onNavigate={(nextScreen) => {
+            playUiTap();
+            setScreen(nextScreen);
+          }}
         />
       )}
 
@@ -575,21 +794,31 @@ export default function App() {
           }
           trainingScore={trainingScore}
           onTogglePause={() => {
+            playUiTap();
             const next = !isPaused;
             setIsPaused(next);
             engineRef.current?.setPaused(next);
           }}
-          onCycleCamera={() => engineRef.current?.cycleCameraMode()}
-          onToggleMute={() =>
+          onCycleCamera={() => {
+            playUiTap();
+            engineRef.current?.cycleCameraMode();
+          }}
+          onSelectCamera={(mode) => {
+            playUiTap();
+            engineRef.current?.setCameraMode(mode);
+          }}
+          onToggleMute={() => {
+            playUiTap();
             updateSave((prev) => ({
               ...prev,
               settings: {
                 ...prev.settings,
                 audioMasterMuted: !prev.settings.audioMasterMuted,
               },
-            }))
-          }
-          onToggleTouchControls={() =>
+            }));
+          }}
+          onToggleTouchControls={() => {
+            playUiTap();
             updateSave((prev) => ({
               ...prev,
               settings: {
@@ -597,16 +826,21 @@ export default function App() {
                 touchControlsEnabled:
                   prev.settings.touchControlsEnabled === 'always' ? 'off' : 'always',
               },
-            }))
-          }
-          onUpdateButtonScale={(buttonScale) =>
+            }));
+          }}
+          onUpdateButtonScale={(buttonScale) => {
+            playUiTap();
             updateSave((prev) => ({
               ...prev,
               settings: { ...prev.settings, buttonScale },
-            }))
-          }
-          onResumeSecondHalf={() => engineRef.current?.resumeSecondHalf()}
+            }));
+          }}
+          onResumeSecondHalf={() => {
+            playUiConfirm();
+            engineRef.current?.resumeSecondHalf();
+          }}
           onRestartMatch={() => {
+            playUiConfirm();
             setIsPaused(false);
             setMatchInstanceKey((k) => k + 1);
             if (activeMatchOrigin.type === 'training') {
@@ -616,22 +850,86 @@ export default function App() {
               engineRef.current?.startNewMatch(homeTeam, awayTeam);
             }
           }}
-          onExitToMenu={recordMatchAndExit}
+          onExitToMenu={() => {
+            playUiTap();
+            recordMatchAndExit();
+          }}
           onSubstitute={(onFieldId: string, bench: PlayerProfile) => {
+            playUiConfirm();
             engineRef.current?.substitutePlayer('home', onFieldId, bench);
           }}
           onJoystickMove={(x, y) => engineRef.current?.setJoystick(x, y)}
           onSprint={(held) => engineRef.current?.setSprint(held)}
-          onPass={(dir) => engineRef.current?.triggerPass(dir)}
-          onSmartPass={() => engineRef.current?.triggerSmartPass()}
-          onKick={(type) => engineRef.current?.triggerKick(type)}
-          onAction={() => engineRef.current?.triggerAction()}
-          onRuckSwitch={() => engineRef.current?.triggerRuckOrSwitch()}
-          onFend={() => engineRef.current?.triggerFend()}
-          onSkill={() => engineRef.current?.triggerSkill()}
-          onLineoutChoice={(d) => engineRef.current?.chooseLineout(d)}
-          onPenaltyChoice={(c) => engineRef.current?.choosePenaltyOption(c)}
-          onSelectSetPlay={(play) => engineRef.current?.setSetPlay(play)}
+          onPass={(dir) => {
+            playUiTap();
+            engineRef.current?.triggerPass(dir);
+          }}
+          onSmartPass={() => {
+            playUiTap();
+            engineRef.current?.triggerSmartPass();
+          }}
+          onTogglePassDistance={() => {
+            engineRef.current?.togglePassDistanceMode();
+          }}
+          onKick={(type) => {
+            playUiConfirm();
+            engineRef.current?.triggerKick(type);
+          }}
+          onToggleKickHeight={() => {
+            engineRef.current?.toggleKickHeightMode();
+          }}
+          onSelectKickoffZone={(zone) => {
+            engineRef.current?.setKickoffZone(zone);
+          }}
+          onLaunchKickoff={() => {
+            engineRef.current?.launchSelectedKickoff();
+          }}
+          onSelectTouchTarget={(side, depth) => {
+            engineRef.current?.selectTouchTarget(side, depth);
+          }}
+          onCancelTouchTarget={() => {
+            engineRef.current?.cancelTouchTarget();
+          }}
+          onAction={() => {
+            playUiTap();
+            engineRef.current?.triggerAction();
+          }}
+          onRuckSwitch={() => {
+            playUiTap();
+            engineRef.current?.triggerRuckOrSwitch();
+          }}
+          onFend={() => {
+            playUiTap();
+            engineRef.current?.triggerFend();
+          }}
+          onSkill={() => {
+            playUiTap();
+            engineRef.current?.triggerSkill();
+          }}
+          onLineoutChoice={(d) => {
+            playUiConfirm();
+            engineRef.current?.chooseLineout(d);
+          }}
+          onPenaltyChoice={(c) => {
+            playUiConfirm();
+            engineRef.current?.choosePenaltyOption(c);
+          }}
+          onSelectSetPlay={(play) => {
+            playUiTap();
+            engineRef.current?.setSetPlay(play);
+          }}
+          onSelectScrumPlay={(play) => {
+            playUiTap();
+            engineRef.current?.setScrumPlay(play);
+          }}
+          onSelectLineoutCombo={(combo) => {
+            playUiTap();
+            engineRef.current?.setLineoutCombo(combo);
+          }}
+          onUpdateHomeTactics={(tactics) => {
+            playUiTap();
+            handleUpdateTeamTactics(homeTeam.id, tactics);
+          }}
         />
       )}
 
@@ -639,6 +937,7 @@ export default function App() {
         {screen === 'career' && (
           <CareerHub
             career={saveState.career}
+            teams={teams}
             credits={saveState.credits}
             onUpdateCareer={(career: CareerProfile) =>
               updateSave((prev) => ({ ...prev, career }))
@@ -652,6 +951,8 @@ export default function App() {
           <TournamentsHub
             tournaments={saveState.tournaments}
             teams={teams}
+            customSchool={saveState.customSchool ?? null}
+            onSaveCustomSchool={handleSaveCustomSchool}
             onPlayFixture={(tournamentId: string, fixture: TournamentFixture) =>
               startMatch(fixture.homeTeamId, fixture.awayTeamId, {
                 type: 'tournament',
@@ -660,6 +961,7 @@ export default function App() {
               })
             }
             onSimulateFixture={handleSimulateTournamentFixture}
+            onSimulateRound={handleSimulateRound}
             onResetTournament={handleResetTournament}
             onBack={() => setScreen('title')}
           />
@@ -683,9 +985,16 @@ export default function App() {
         {screen === 'team_mgmt' && (
           <TeamManagementModal
             teams={teams}
-            onUpdateTeam={(updated) =>
-              setTeams((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
-            }
+            onUpdateTeam={(updated) => {
+              setTeams((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+              updateSave((prev) => ({
+                ...prev,
+                teamTacticsOverrides: {
+                  ...(prev.teamTacticsOverrides ?? {}),
+                  [updated.id]: deriveTeamTactics(updated.tactics),
+                },
+              }));
+            }}
             onBack={() => setScreen('title')}
           />
         )}
@@ -718,18 +1027,33 @@ export default function App() {
           <SettingsScreen
             settings={saveState.settings}
             lastSavedAt={saveState.lastSavedAt}
-            onUpdateSettings={(nextSettings: GameSettings) =>
-              updateSave((prev) => ({ ...prev, settings: nextSettings }))
-            }
-            onManualSave={() => updateSave((prev) => ({ ...prev }))}
+            onUpdateSettings={(nextSettings: GameSettings) => {
+              playUiTap();
+              updateSave((prev) => ({ ...prev, settings: nextSettings }));
+            }}
+            onManualSave={() => {
+              playUiConfirm();
+              updateSave((prev) => ({ ...prev }), true);
+            }}
             onResetSave={() => {
+              playUiConfirm();
               const fresh = createDefaultSaveState();
               setSaveState(persistSaveState(fresh));
+              showSavedNotice();
             }}
-            onBack={() => setScreen('title')}
+            onBack={() => {
+              playUiTap();
+              setScreen('title');
+            }}
           />
         )}
       </Suspense>
+
+      {savedNoticeVisible && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-5 py-2 rounded-xl bg-[#123D2A] border border-[#D6AA45] text-white font-display text-sm font-bold tracking-wider uppercase shadow-2xl">
+          Game Saved
+        </div>
+      )}
     </div>
   );
 }
@@ -747,42 +1071,109 @@ function applyFixtureResult(
     f.id === fixtureId ? { ...f, played: true, homeScore, awayScore } : f
   );
 
-  const updatedStandings = tourney.standings.map((row) => {
-    if (row.teamId !== fix.homeTeamId && row.teamId !== fix.awayTeamId) return row;
-    const isHome = row.teamId === fix.homeTeamId;
-    const pf = isHome ? homeScore : awayScore;
-    const pa = isHome ? awayScore : homeScore;
-    const won = pf > pa ? 1 : 0;
-    const drawn = pf === pa ? 1 : 0;
-    const lost = pf < pa ? 1 : 0;
-    const bp = (pf >= 24 ? 1 : 0) + (lost && pa - pf <= 7 ? 1 : 0);
-    const pts = won * 4 + drawn * 2 + bp;
-    return {
-      ...row,
-      played: row.played + 1,
-      won: row.won + won,
-      drawn: row.drawn + drawn,
-      lost: row.lost + lost,
-      pointsFor: row.pointsFor + pf,
-      pointsAgainst: row.pointsAgainst + pa,
-      bonusPoints: row.bonusPoints + bp,
-      tablePoints: row.tablePoints + pts,
-    };
-  });
+  const isPlayoffMatch = fix.stage === 'semi' || fix.stage === 'final';
+  const updatedStandings = isPlayoffMatch
+    ? tourney.standings
+    : tourney.standings.map((row) => {
+        if (row.teamId !== fix.homeTeamId && row.teamId !== fix.awayTeamId) return row;
+        const isHome = row.teamId === fix.homeTeamId;
+        const pf = isHome ? homeScore : awayScore;
+        const pa = isHome ? awayScore : homeScore;
+        const won = pf > pa ? 1 : 0;
+        const drawn = pf === pa ? 1 : 0;
+        const lost = pf < pa ? 1 : 0;
+        const bp = (pf >= 24 ? 1 : 0) + (lost && pa - pf <= 7 ? 1 : 0);
+        const pts = won * 4 + drawn * 2 + bp;
+        return {
+          ...row,
+          played: row.played + 1,
+          won: row.won + won,
+          drawn: row.drawn + drawn,
+          lost: row.lost + lost,
+          pointsFor: row.pointsFor + pf,
+          pointsAgainst: row.pointsAgainst + pa,
+          bonusPoints: row.bonusPoints + bp,
+          tablePoints: row.tablePoints + pts,
+        };
+      });
 
-  const allDone = updatedFixtures.every((f) => f.played);
+  const ranked = [...updatedStandings].sort(
+    (a, b) =>
+      b.tablePoints - a.tablePoints ||
+      b.pointsFor - b.pointsAgainst - (a.pointsFor - a.pointsAgainst)
+  );
+
+  let finalFixtures = updatedFixtures;
+  let playoffStage = tourney.playoffStage ?? 'regular';
   let championId = tourney.championId;
-  if (allDone) {
-    const top = [...updatedStandings].sort(
-      (a, b) => b.tablePoints - a.tablePoints || b.pointsFor - b.pointsAgainst - (a.pointsFor - a.pointsAgainst)
-    )[0];
-    championId = top?.teamId;
+
+  if (tourney.type === 'zim_schools') {
+    const regularDone = updatedFixtures
+      .filter((f) => f.stage !== 'semi' && f.stage !== 'final')
+      .every((f) => f.played);
+    const semis = updatedFixtures.filter((f) => f.stage === 'semi');
+    const finals = updatedFixtures.filter((f) => f.stage === 'final');
+
+    if (regularDone && semis.length === 0 && ranked.length >= 4) {
+      playoffStage = 'semis';
+      finalFixtures = [
+        ...updatedFixtures,
+        {
+          id: `${tourney.id}_sf1`,
+          round: 'Semi-Final 1',
+          homeTeamId: ranked[0].teamId,
+          awayTeamId: ranked[3].teamId,
+          played: false,
+          stage: 'semi',
+          isDerby: isDerbyMatch(ranked[0].teamId, ranked[3].teamId).isDerby,
+        },
+        {
+          id: `${tourney.id}_sf2`,
+          round: 'Semi-Final 2',
+          homeTeamId: ranked[1].teamId,
+          awayTeamId: ranked[2].teamId,
+          played: false,
+          stage: 'semi',
+          isDerby: isDerbyMatch(ranked[1].teamId, ranked[2].teamId).isDerby,
+        },
+      ];
+    } else if (semis.length === 2 && semis.every((s) => s.played) && finals.length === 0) {
+      playoffStage = 'final';
+      const w1 =
+        (semis[0].homeScore ?? 0) >= (semis[0].awayScore ?? 0)
+          ? semis[0].homeTeamId
+          : semis[0].awayTeamId;
+      const w2 =
+        (semis[1].homeScore ?? 0) >= (semis[1].awayScore ?? 0)
+          ? semis[1].homeTeamId
+          : semis[1].awayTeamId;
+      finalFixtures = [
+        ...updatedFixtures,
+        {
+          id: `${tourney.id}_final`,
+          round: 'Grand Final',
+          homeTeamId: w1,
+          awayTeamId: w2,
+          played: false,
+          stage: 'final',
+          isDerby: isDerbyMatch(w1, w2).isDerby,
+        },
+      ];
+    } else if (finals.length === 1 && finals[0].played) {
+      championId =
+        (finals[0].homeScore ?? 0) >= (finals[0].awayScore ?? 0)
+          ? finals[0].homeTeamId
+          : finals[0].awayTeamId;
+    }
+  } else if (updatedFixtures.every((f) => f.played)) {
+    championId = ranked[0]?.teamId;
   }
 
   return {
     ...tourney,
-    fixtures: updatedFixtures,
+    fixtures: finalFixtures,
     standings: updatedStandings,
+    playoffStage,
     championId,
   };
 }

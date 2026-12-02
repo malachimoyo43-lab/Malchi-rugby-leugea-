@@ -40,6 +40,7 @@ export interface ArticulatedPlayerRig {
   rightKnee: THREE.Group;
   ballAnchor: THREE.Group;
   selectionRing: THREE.Mesh;
+  carrierMarker: THREE.Mesh;
   contactShadow: THREE.Mesh;
   disposables: Array<{ dispose: () => void }>;
 }
@@ -91,6 +92,8 @@ const sharedGeos = {
   calfMuscle: new THREE.SphereGeometry(0.078, 10, 8),
   boot: new THREE.CapsuleGeometry(0.054, 0.145, 6, 10),
   ring: new THREE.RingGeometry(0.58, 0.73, 28),
+  carrierCone: new THREE.ConeGeometry(0.16, 0.30, 4),
+  armband: new THREE.CylinderGeometry(0.098, 0.089, 0.055, 12),
   shadow: new THREE.CircleGeometry(0.52, 16),
 };
 
@@ -197,7 +200,7 @@ export function buildArticulatedPlayer(
   root.add(contactShadow);
 
   const ringMat = new THREE.MeshBasicMaterial({
-    color: '#FACC15',
+    color: '#D6AA45',
     side: THREE.DoubleSide,
     transparent: true,
     opacity: 0.92,
@@ -209,6 +212,18 @@ export function buildArticulatedPlayer(
   selectionRing.position.y = 0.03;
   selectionRing.visible = false;
   root.add(selectionRing);
+
+  const markerMat = new THREE.MeshBasicMaterial({
+    color: '#D6AA45',
+    transparent: true,
+    opacity: 0.95,
+  });
+  disposables.push(markerMat);
+  const carrierMarker = new THREE.Mesh(sharedGeos.carrierCone, markerMat);
+  carrierMarker.rotation.x = Math.PI;
+  carrierMarker.position.y = 2.48;
+  carrierMarker.visible = false;
+  root.add(carrierMarker);
 
   const bodyRoot = new THREE.Group();
   const hScale = profile.appearance.heightScale * 1.12;
@@ -406,18 +421,30 @@ export function buildArticulatedPlayer(
     mouth
   );
 
-  // Deterministic facial hair variety (higher odds for rugged forwards, clean for referees)
+  // Facial hair variety: honor explicit player creator choice, otherwise deterministic variety
   if (!isReferee) {
-    const fhRoll = hashString(profile.id) % 10;
-    if (isForward ? fhRoll >= 5 && fhRoll <= 7 : fhRoll >= 7) {
+    const explicit = profile.appearance.facialHair;
+    if (explicit === 'stubble') {
       const goatee = new THREE.Mesh(sharedGeos.goatee, hairMat);
       goatee.position.set(0, -0.088, 0.082);
       head.add(goatee);
-    } else if (isForward ? fhRoll >= 8 : fhRoll === 9) {
+    } else if (explicit === 'beard') {
       const beard = new THREE.Mesh(sharedGeos.fullBeard, hairMat);
       beard.scale.set(0.97, 1.02, 1.03);
       beard.position.set(0, -0.012, 0.004);
       head.add(beard);
+    } else if (!explicit) {
+      const fhRoll = hashString(profile.id) % 10;
+      if (isForward ? fhRoll >= 5 && fhRoll <= 7 : fhRoll >= 7) {
+        const goatee = new THREE.Mesh(sharedGeos.goatee, hairMat);
+        goatee.position.set(0, -0.088, 0.082);
+        head.add(goatee);
+      } else if (isForward ? fhRoll >= 8 : fhRoll === 9) {
+        const beard = new THREE.Mesh(sharedGeos.fullBeard, hairMat);
+        beard.scale.set(0.97, 1.02, 1.03);
+        beard.position.set(0, -0.012, 0.004);
+        head.add(beard);
+      }
     }
   }
 
@@ -450,6 +477,18 @@ export function buildArticulatedPlayer(
 
   const leftArmBuilt = buildArm(1, sleeveLMat);
   const rightArmBuilt = buildArm(-1, sleeveRMat);
+  // Team Captain (#8 pack leader / #9 skipper) gold armband on left sleeve
+  if (!isReferee && profile.positionNumber === 8) {
+    const bandMat = new THREE.MeshStandardMaterial({
+      color: '#D6AA45',
+      roughness: 0.35,
+      metalness: 0.2,
+    });
+    const captainBand = new THREE.Mesh(sharedGeos.armband, bandMat);
+    captainBand.position.y = -0.175;
+    leftArmBuilt.shoulder.add(captainBand);
+    disposables.push(bandMat);
+  }
   torso.add(leftArmBuilt.shoulder, rightArmBuilt.shoulder);
 
   const buildLeg = (side: -1 | 1) => {
@@ -512,6 +551,7 @@ export function buildArticulatedPlayer(
     rightKnee: rightLegBuilt.kneePivot,
     ballAnchor,
     selectionRing,
+    carrierMarker,
     contactShadow,
     disposables,
   };
@@ -526,7 +566,7 @@ export function animatePlayerPose(
   turnLean = 0,
   actionProgress = 0.5
 ): void {
-  rig.bodyRoot.position.y = 0;
+  rig.bodyRoot.position.set(0, 0, 0);
   rig.bodyRoot.rotation.set(0, 0, 0);
   rig.hips.rotation.set(0, 0, 0);
   rig.torso.rotation.set(0, 0, 0);
@@ -570,12 +610,13 @@ export function animatePlayerPose(
     rig.torso.rotation.x = 0.09 + breath;
     rig.head.rotation.x = -0.05;
     if (hasBall) {
-      rig.rightArm.rotation.set(-0.34, 0.12, -0.08);
-      rig.rightElbow.rotation.set(-1.25, 0, 0.45);
-      rig.leftArm.rotation.set(-0.34, -0.12, 0.08);
-      rig.leftElbow.rotation.set(-1.25, 0, -0.45);
-      rig.ballAnchor.position.set(0, 0.30, 0.28);
-      rig.ballAnchor.rotation.set(0.14, 0.55, 0.12);
+      // Natural one-arm rib tuck against right side while standing ready
+      rig.rightArm.rotation.set(0.14, 0.08, -0.11);
+      rig.rightElbow.rotation.set(-1.58, 0.16, 0.42);
+      rig.leftArm.rotation.set(0.18, 0, 0.18);
+      rig.leftElbow.rotation.set(-0.62, 0, 0);
+      rig.ballAnchor.position.set(-0.23, 0.27, 0.13);
+      rig.ballAnchor.rotation.set(0.30, 0.05, 0.18);
     } else {
       rig.leftArm.rotation.set(0.14, 0, 0.16);
       rig.rightArm.rotation.set(0.14, 0, -0.16);
@@ -595,75 +636,78 @@ export function animatePlayerPose(
     const cosStride = Math.cos(phase);
     const amp =
       pose === 'sprint' || pose === 'sidestep'
-        ? 1.12
-        : 0.78 * Math.max(0.38, speedNorm);
+        ? 1.18
+        : 0.86 * Math.max(0.52, speedNorm);
     const lean =
       pose === 'sprint'
-        ? 0.36
+        ? 0.40
         : pose === 'fend'
         ? 0.28
-        : 0.19 * Math.max(0.3, speedNorm);
+        : 0.22 * Math.max(0.38, speedNorm);
     rig.bodyRoot.position.y =
-      Math.abs(cosStride) * (pose === 'sprint' ? 0.12 : 0.065 * Math.max(0.3, speedNorm));
+      Math.abs(cosStride) * (pose === 'sprint' ? 0.13 : 0.075 * Math.max(0.4, speedNorm));
     rig.bodyRoot.rotation.z = THREE.MathUtils.clamp(-turnLean * 0.65, -0.28, 0.28);
-    rig.hips.rotation.y = stride * 0.12 * (pose === 'sprint' ? 1.2 : 0.8);
+    rig.hips.rotation.y = stride * 0.14 * (pose === 'sprint' ? 1.25 : 0.85);
     rig.torso.rotation.x = lean;
     rig.torso.rotation.z =
       pose === 'sidestep'
         ? Math.sin(phase * 2.4) * 0.46
         : THREE.MathUtils.clamp(-turnLean * 0.35, -0.2, 0.2);
     rig.torso.rotation.y =
-      pose === 'dummy' ? Math.sin(phase * 2.8) * 0.92 : -stride * 0.12;
+      pose === 'dummy' ? Math.sin(phase * 2.8) * 0.92 : -stride * 0.14;
     rig.head.rotation.x = -lean * 0.55;
 
     rig.leftLeg.rotation.x = stride * amp;
     rig.rightLeg.rotation.x = -stride * amp;
-    rig.leftKnee.rotation.x = Math.max(0.08, -stride * 0.95 + 0.42);
-    rig.rightKnee.rotation.x = Math.max(0.08, stride * 0.95 + 0.42);
+    rig.leftKnee.rotation.x = Math.max(0.1, -stride * 1.02 + 0.46);
+    rig.rightKnee.rotation.x = Math.max(0.1, stride * 1.02 + 0.46);
 
     if (pose === 'fend') {
-      // Right forearm tucks ball against ribs; left arm extends straight forward for booming stiff-arm fend
-      rig.rightArm.rotation.set(0.16, -0.12, -0.12);
-      rig.rightElbow.rotation.set(-1.58, 0, 0.36);
+      // Right arm clamps ball tightly into ribs; left arm thrusts forward in stiff-arm fend
+      rig.rightArm.rotation.set(0.14, 0.08, -0.10);
+      rig.rightElbow.rotation.set(-1.66, 0.15, 0.44);
       rig.leftArm.rotation.set(-1.56, 0.18, 0.24);
       rig.leftElbow.rotation.set(-0.08, 0, 0);
-      rig.ballAnchor.position.set(-0.22, 0.29, 0.14);
-      rig.ballAnchor.rotation.set(0.16, -0.22, 0.24);
+      rig.ballAnchor.position.set(-0.23, 0.28, 0.14);
+      rig.ballAnchor.rotation.set(0.28, 0.06, 0.18);
     } else if (pose === 'dummy') {
-      rig.leftArm.rotation.set(-0.62, 0.48, 0.32);
-      rig.leftElbow.rotation.set(-0.92, 0, -0.35);
-      rig.rightArm.rotation.set(-0.62, -0.48, -0.22);
-      rig.rightElbow.rotation.set(-0.92, 0, 0.55);
-      rig.ballAnchor.position.set(0.16, 0.33, 0.30);
-      rig.ballAnchor.rotation.set(0.12, 0.85, 0.2);
+      rig.leftArm.rotation.set(-0.55, 0.35, 0.28);
+      rig.leftElbow.rotation.set(-1.12, 0, -0.45);
+      rig.rightArm.rotation.set(-0.48, -0.35, -0.22);
+      rig.rightElbow.rotation.set(-1.12, 0, 0.52);
+      rig.ballAnchor.position.set(-0.14, 0.33, 0.24);
+      rig.ballAnchor.rotation.set(0.45, 0.25, 0.22);
     } else if (hasBall) {
       if (pose === 'sprint' || pose === 'sidestep') {
-        // Ball tucked tightly in crook of right arm against chest while left arm pumps fast
-        rig.rightArm.rotation.set(0.16 - stride * 0.08, -0.12, -0.12);
-        rig.rightElbow.rotation.set(-1.58, 0, 0.38);
-        rig.leftArm.rotation.set(-0.36 - stride * 0.72, 0, 0.18);
-        rig.leftElbow.rotation.set(-1.26, 0, 0);
-        rig.ballAnchor.position.set(-0.22, 0.29, 0.14);
-        rig.ballAnchor.rotation.set(0.16, -0.22, 0.24);
+        // Ball clamped securely in right arm crook while free left arm pumps dynamically
+        rig.rightArm.rotation.set(0.14 - stride * 0.08, 0.08, -0.10);
+        rig.rightElbow.rotation.set(-1.68, 0.15, 0.44);
+        rig.leftArm.rotation.set(-0.36 - stride * 0.88, 0, 0.18);
+        rig.leftElbow.rotation.set(-1.28, 0, 0);
+        rig.ballAnchor.position.set(-0.23, 0.28, 0.14);
+        rig.ballAnchor.rotation.set(0.28, 0.06, 0.18);
       } else {
-        // Classic two-handed athletic carry in front of chest ready to pass left/right
-        const bob = stride * 0.06;
-        rig.rightArm.rotation.set(-0.38 + bob, 0.12, -0.08);
-        rig.rightElbow.rotation.set(-1.22, 0, 0.48);
-        rig.leftArm.rotation.set(-0.38 - bob, -0.12, 0.08);
-        rig.leftElbow.rotation.set(-1.22, 0, -0.48);
-        rig.ballAnchor.position.set(0.0, 0.30, 0.29);
-        rig.ballAnchor.rotation.set(0.18, 0.52, 0.14);
+        // Athletic high-chest rugby carry: right arm hugs ball tight to ribs/pec, left arm pumps cleanly
+        const bob = stride * 0.07;
+        rig.rightArm.rotation.set(0.12 - bob, 0.12, -0.12);
+        rig.rightElbow.rotation.set(-1.62, 0.18, 0.48);
+        rig.leftArm.rotation.set(-0.28 - stride * 0.48, -0.18, 0.16);
+        rig.leftElbow.rotation.set(-1.32, -0.14, -0.48);
+        rig.ballAnchor.position.set(-0.18, 0.30, 0.18);
+        rig.ballAnchor.rotation.set(0.36, -0.18, 0.22);
       }
     } else {
       // Natural bent-elbow athletic running swing
-      rig.leftArm.rotation.set(-stride * amp * 0.82, 0, 0.18);
-      rig.rightArm.rotation.set(stride * amp * 0.82, 0, -0.18);
+      rig.leftArm.rotation.set(-stride * amp * 0.84, 0, 0.18);
+      rig.rightArm.rotation.set(stride * amp * 0.84, 0, -0.18);
       rig.leftElbow.rotation.set(-1.18, 0, 0);
       rig.rightElbow.rotation.set(-1.18, 0, 0);
     }
   } else if (pose === 'pass') {
     const swing = Math.sin(actionProgress * Math.PI);
+    const stride = Math.sin(phase);
+    const runAmp = speedNorm > 0.14 ? 0.88 * Math.max(0.45, speedNorm) : 0;
+    rig.bodyRoot.position.y = speedNorm > 0.14 ? Math.abs(Math.cos(phase)) * 0.07 : 0;
     rig.torso.rotation.y = 0.62 * swing;
     rig.torso.rotation.x = 0.22;
     rig.hips.rotation.y = 0.24 * swing;
@@ -671,24 +715,44 @@ export function animatePlayerPose(
     rig.rightArm.rotation.set(-0.78, -0.52 * swing, -0.35);
     rig.leftElbow.rotation.set(-0.75, 0, -0.28);
     rig.rightElbow.rotation.set(-0.75, 0, 0.28);
-    rig.leftLeg.rotation.x = 0.34;
-    rig.rightLeg.rotation.x = -0.34;
-    rig.leftKnee.rotation.x = 0.28;
+    if (runAmp > 0) {
+      rig.leftLeg.rotation.x = stride * runAmp;
+      rig.rightLeg.rotation.x = -stride * runAmp;
+      rig.leftKnee.rotation.x = Math.max(0.1, -stride * 0.92 + 0.42);
+      rig.rightKnee.rotation.x = Math.max(0.1, stride * 0.92 + 0.42);
+    } else {
+      rig.leftLeg.rotation.x = 0.34;
+      rig.rightLeg.rotation.x = -0.34;
+      rig.leftKnee.rotation.x = 0.28;
+    }
   } else if (pose === 'catch') {
     const reach = Math.sin(actionProgress * Math.PI);
-    rig.bodyRoot.position.y = 0.08 * reach;
-    rig.torso.rotation.x = 0.14;
+    const stride = Math.sin(phase);
+    const isMoving = speedNorm > 0.14;
+    const runAmp = isMoving ? 0.92 * Math.max(0.5, speedNorm) : 0;
+    rig.bodyRoot.position.y = isMoving
+      ? Math.abs(Math.cos(phase)) * 0.08 + 0.04 * reach
+      : 0.08 * reach;
+    rig.torso.rotation.x = isMoving ? 0.24 : 0.14;
     rig.head.rotation.x = -0.18;
-    rig.leftArm.rotation.set(-0.95 - 0.32 * reach, -0.22, 0.20);
-    rig.rightArm.rotation.set(-0.95 - 0.32 * reach, 0.22, -0.20);
-    rig.leftElbow.rotation.set(-0.68, 0, -0.34);
-    rig.rightElbow.rotation.set(-0.68, 0, 0.34);
-    rig.ballAnchor.position.set(0.0, 0.36, 0.34);
-    rig.ballAnchor.rotation.set(0.15, 0.3, 0.1);
-    rig.leftLeg.rotation.x = 0.22;
-    rig.rightLeg.rotation.x = -0.22;
-    rig.leftKnee.rotation.x = 0.36;
-    rig.rightKnee.rotation.x = 0.36;
+    // Hands angled inward catching the sides of the rugby ball into chest while keeping stride!
+    rig.leftArm.rotation.set(-0.88 - 0.22 * reach, -0.18, 0.22);
+    rig.rightArm.rotation.set(-0.88 - 0.22 * reach, 0.18, -0.22);
+    rig.leftElbow.rotation.set(-0.92, -0.22, -0.58);
+    rig.rightElbow.rotation.set(-0.92, 0.22, 0.58);
+    rig.ballAnchor.position.set(-0.08, 0.34, 0.22);
+    rig.ballAnchor.rotation.set(-0.18, 0.12, 0.20);
+    if (runAmp > 0) {
+      rig.leftLeg.rotation.x = stride * runAmp;
+      rig.rightLeg.rotation.x = -stride * runAmp;
+      rig.leftKnee.rotation.x = Math.max(0.1, -stride * 0.96 + 0.44);
+      rig.rightKnee.rotation.x = Math.max(0.1, stride * 0.96 + 0.44);
+    } else {
+      rig.leftLeg.rotation.x = 0.22;
+      rig.rightLeg.rotation.x = -0.22;
+      rig.leftKnee.rotation.x = 0.36;
+      rig.rightKnee.rotation.x = 0.36;
+    }
   } else if (pose === 'kick') {
     const follow = THREE.MathUtils.clamp(actionProgress * 1.4, 0, 1);
     rig.torso.rotation.x = -0.18 * follow;
@@ -700,38 +764,47 @@ export function animatePlayerPose(
     rig.leftElbow.rotation.set(-0.55, 0, 0);
     rig.rightElbow.rotation.set(-0.55, 0, 0);
   } else if (pose === 'tackle') {
-    rig.bodyRoot.position.y = 0.16;
-    rig.bodyRoot.rotation.x = 1.06;
-    rig.head.rotation.x = -0.45;
-    rig.leftArm.rotation.set(-1.15, -0.28, 0.32);
-    rig.rightArm.rotation.set(-1.15, 0.28, -0.32);
-    rig.leftElbow.rotation.set(-0.65, 0, -0.25);
-    rig.rightElbow.rotation.set(-0.65, 0, 0.25);
-    rig.leftLeg.rotation.x = -0.36;
-    rig.rightLeg.rotation.x = 0.32;
+    // Clear horizontal rugby shoulder dive & wrap around waist/legs
+    rig.bodyRoot.position.set(0, 0.34, -0.35);
+    rig.bodyRoot.rotation.x = 1.24;
+    rig.head.rotation.x = -0.56;
+    rig.torso.rotation.x = 0.14;
+    rig.leftArm.rotation.set(-1.32, -0.48, 0.38);
+    rig.rightArm.rotation.set(-1.32, 0.48, -0.38);
+    rig.leftElbow.rotation.set(-0.78, 0, -0.45);
+    rig.rightElbow.rotation.set(-0.78, 0, 0.45);
+    rig.leftLeg.rotation.x = -0.26;
+    rig.rightLeg.rotation.x = 0.22;
+    rig.leftKnee.rotation.x = 0.28;
+    rig.rightKnee.rotation.x = 0.42;
   } else if (pose === 'tackled_ground') {
-    rig.bodyRoot.position.y = 0.22;
-    rig.bodyRoot.rotation.x = Math.PI * 0.46;
-    rig.leftArm.rotation.set(-0.48, 0, 0.48);
-    rig.rightArm.rotation.set(-0.48, 0, -0.48);
-    rig.leftElbow.rotation.set(-0.55, 0, 0);
-    rig.rightElbow.rotation.set(-0.55, 0, 0);
-    rig.leftLeg.rotation.x = 0.18;
-    rig.rightLeg.rotation.x = -0.12;
-    rig.ballAnchor.position.set(0, 0.28, 0.30);
+    // Tackled player lies flat on the grass with knees slightly flexed and arms placing the ball back
+    rig.bodyRoot.position.set(0, 0.19, -0.82);
+    rig.bodyRoot.rotation.x = Math.PI * 0.5;
+    rig.torso.rotation.x = 0.04;
+    rig.head.rotation.x = -0.22;
+    rig.leftArm.rotation.set(-2.35, 0, 0.24);
+    rig.rightArm.rotation.set(-2.35, 0, -0.24);
+    rig.leftElbow.rotation.set(-0.35, 0, 0);
+    rig.rightElbow.rotation.set(-0.35, 0, 0);
+    rig.leftLeg.rotation.x = 0.14;
+    rig.rightLeg.rotation.x = -0.10;
+    rig.leftKnee.rotation.x = 0.26;
+    rig.rightKnee.rotation.x = 0.18;
+    rig.ballAnchor.position.set(0, 0.32, 0.28);
   } else if (pose === 'ruck_bind' || pose === 'scrum_bind') {
-    const drive = Math.sin(phase * 1.2) * 0.06;
-    rig.bodyRoot.position.y = -0.1;
-    rig.torso.rotation.x = (pose === 'scrum_bind' ? 1.18 : 0.94) + drive;
+    const drive = Math.sin(phase * 1.35) * 0.09;
+    rig.bodyRoot.position.y = -0.14;
+    rig.torso.rotation.x = (pose === 'scrum_bind' ? 1.18 : 1.02) + drive;
     rig.head.rotation.x = -0.68;
-    rig.leftArm.rotation.set(-0.98, 0, 0.24);
-    rig.rightArm.rotation.set(-0.98, 0, -0.24);
+    rig.leftArm.rotation.set(-1.02, 0, 0.26);
+    rig.rightArm.rotation.set(-1.02, 0, -0.26);
     rig.leftElbow.rotation.set(-0.75, 0, 0);
     rig.rightElbow.rotation.set(-0.75, 0, 0);
-    rig.leftLeg.rotation.x = -0.58 + drive;
-    rig.rightLeg.rotation.x = 0.38 - drive;
-    rig.leftKnee.rotation.x = 0.68;
-    rig.rightKnee.rotation.x = 0.52;
+    rig.leftLeg.rotation.x = -0.62 + drive * 1.4;
+    rig.rightLeg.rotation.x = 0.42 - drive * 1.4;
+    rig.leftKnee.rotation.x = 0.72;
+    rig.rightKnee.rotation.x = 0.54;
   } else if (pose === 'lineout_jump') {
     rig.bodyRoot.position.y = 1.18;
     rig.leftArm.rotation.set(-2.78, 0, 0.14);

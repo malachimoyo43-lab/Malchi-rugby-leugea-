@@ -1,11 +1,193 @@
 import {
+  AttackFormation,
+  BadgeEmblem,
+  DefensiveSystem,
   HairStyle,
+  KickingStrategy,
+  OverallStrategy,
   PlayerAttributes,
   PlayerProfile,
+  PlayingTempo,
   PositionGroup,
   RugbyPositionNumber,
   TeamData,
+  TeamTactics,
 } from '../types/rugby';
+
+export function syncLegacyTactics(t: TeamTactics): TeamTactics {
+  const attackWidth: TeamTactics['attackWidth'] =
+    t.attackFormation === 'wide_attack'
+      ? 'wide'
+      : t.attackFormation === 'forward_heavy'
+      ? 'narrow'
+      : t.overallStrategy === 'expansive'
+      ? 'wide'
+      : 'balanced';
+  const defenseLineSpeed: TeamTactics['defenseLineSpeed'] =
+    t.defensiveSystem === 'blitz' || t.defensiveSystem === 'goal_line'
+      ? 'blitz'
+      : t.defensiveSystem === 'drift'
+      ? 'drift'
+      : 'balanced';
+  const kickingFrequency: TeamTactics['kickingFrequency'] =
+    t.kickingStrategy === 'minimal'
+      ? 'low'
+      : t.kickingStrategy === 'territorial_pin' || t.kickingStrategy === 'contestable_chase'
+      ? 'high'
+      : 'balanced';
+  return {
+    ...t,
+    attackWidth,
+    defenseLineSpeed,
+    kickingFrequency,
+  };
+}
+
+const TEAM_TACTICAL_PRESETS: Record<string, Partial<TeamTactics>> = {
+  zimbabwe: {
+    overallStrategy: 'expansive',
+    attackFormation: '1-3-3-1',
+    defensiveSystem: 'drift',
+    playingTempo: 'fast_offload',
+    kickingStrategy: 'balanced',
+  },
+  south_africa: {
+    overallStrategy: 'forward_dominance',
+    attackFormation: 'forward_heavy',
+    defensiveSystem: 'blitz',
+    playingTempo: 'controlled',
+    kickingStrategy: 'contestable_chase',
+  },
+  new_zealand: {
+    overallStrategy: 'expansive',
+    attackFormation: 'wide_attack',
+    defensiveSystem: 'umbrella',
+    playingTempo: 'fast_offload',
+    kickingStrategy: 'balanced',
+  },
+  england: {
+    overallStrategy: 'territorial',
+    attackFormation: '2-4-2',
+    defensiveSystem: 'blitz',
+    playingTempo: 'controlled',
+    kickingStrategy: 'box_exit',
+  },
+  france: {
+    overallStrategy: 'counter_attack',
+    attackFormation: '2-4-2',
+    defensiveSystem: 'drift',
+    playingTempo: 'fast_offload',
+    kickingStrategy: 'territorial_pin',
+  },
+  kenya: {
+    overallStrategy: 'counter_attack',
+    attackFormation: 'wide_attack',
+    defensiveSystem: 'blitz',
+    playingTempo: 'fast_offload',
+    kickingStrategy: 'minimal',
+  },
+  prince_edward: {
+    overallStrategy: 'expansive',
+    attackFormation: '1-3-3-1',
+    defensiveSystem: 'blitz',
+    playingTempo: 'fast_offload',
+    kickingStrategy: 'balanced',
+  },
+  st_georges: {
+    overallStrategy: 'territorial',
+    attackFormation: '2-4-2',
+    defensiveSystem: 'drift',
+    playingTempo: 'balanced',
+    kickingStrategy: 'box_exit',
+  },
+};
+
+export function deriveTeamTactics(
+  partial?: Partial<TeamTactics>,
+  teamId?: string
+): TeamTactics {
+  const preset = teamId ? TEAM_TACTICAL_PRESETS[teamId] : undefined;
+  const legacyWidth = partial?.attackWidth;
+  const legacyDef = partial?.defenseLineSpeed;
+  const legacyKick = partial?.kickingFrequency;
+
+  const attackFormation: AttackFormation =
+    partial?.attackFormation ??
+    preset?.attackFormation ??
+    (legacyWidth === 'wide'
+      ? 'wide_attack'
+      : legacyWidth === 'narrow'
+      ? 'forward_heavy'
+      : '1-3-3-1');
+
+  const defensiveSystem: DefensiveSystem =
+    partial?.defensiveSystem ??
+    preset?.defensiveSystem ??
+    (legacyDef === 'blitz' ? 'blitz' : legacyDef === 'drift' ? 'drift' : 'umbrella');
+
+  const kickingStrategy: KickingStrategy =
+    partial?.kickingStrategy ??
+    (legacyKick === 'high'
+      ? 'territorial_pin'
+      : legacyKick === 'low'
+      ? 'minimal'
+      : 'balanced');
+
+  const overallStrategy: OverallStrategy =
+    partial?.overallStrategy ??
+    preset?.overallStrategy ??
+    (attackFormation === 'wide_attack'
+      ? 'expansive'
+      : attackFormation === 'forward_heavy'
+      ? 'forward_dominance'
+      : kickingStrategy === 'territorial_pin'
+      ? 'territorial'
+      : 'balanced');
+
+  const playingTempo: PlayingTempo =
+    partial?.playingTempo ??
+    preset?.playingTempo ??
+    (overallStrategy === 'expansive' || overallStrategy === 'counter_attack'
+      ? 'fast_offload'
+      : overallStrategy === 'forward_dominance'
+      ? 'controlled'
+      : 'balanced');
+
+  return syncLegacyTactics({
+    overallStrategy,
+    attackFormation,
+    defensiveSystem,
+    playingTempo,
+    kickingStrategy,
+    attackWidth: legacyWidth ?? 'balanced',
+    defenseLineSpeed: legacyDef ?? 'balanced',
+    kickingFrequency: legacyKick ?? 'balanced',
+  });
+}
+
+export const BADGE_EMBLEM_OPTIONS: Array<{ id: BadgeEmblem; label: string }> = [
+  { id: 'tiger', label: 'Tiger' },
+  { id: 'dragon', label: 'Dragon' },
+  { id: 'bulldog', label: 'Bulldog' },
+  { id: 'crown', label: 'Crown' },
+  { id: 'ram', label: 'Ram' },
+  { id: 'falcon', label: 'Falcon' },
+  { id: 'lion', label: 'Lion' },
+  { id: 'panther', label: 'Panther' },
+  { id: 'spartan', label: 'Spartan' },
+  { id: 'eagle', label: 'Eagle' },
+  { id: 'shield', label: 'Shield' },
+  { id: 'star', label: 'Star' },
+];
+
+export const SKIN_TONE_SWATCHES: Array<{ color: string; label: string }> = [
+  { color: '#3D2317', label: 'Deep Umber' },
+  { color: '#4A2C1D', label: 'Rich Espresso' },
+  { color: '#5D3723', label: 'Warm Chestnut' },
+  { color: '#7F4F32', label: 'Caramel Bronze' },
+  { color: '#C58C65', label: 'Golden Tan' },
+  { color: '#E2B495', label: 'Fair Olive' },
+];
 
 export const POSITION_NAMES: Record<RugbyPositionNumber, string> = {
   1: 'Loosehead Prop',
@@ -350,7 +532,33 @@ const LOMAGUNDI_NAMES = [
   'Craig Zinyoro', 'Liam Mukondiwa', 'Dylan Sithole',
 ];
 
-export const INITIAL_TEAMS: TeamData[] = [
+const GATEWAY_NAMES = [
+  'Tendai Moyo', 'Kudzai Chikwanha', 'Rory Chikwanda', 'Tanaka Ndlovu', 'Caleb Gumbo',
+  'Ethan Mpofu', 'Nathan Sibanda', 'Tadiwa Mhandu', 'Liam Mutasa', 'Panashe Chigora',
+  'Dylan Nyathi', 'Takunda Marere', 'Jordan Katsande', 'Munashe Sithole', 'Anesu Shumba',
+  'Blessed Makoni', 'Tawanda Chari', 'Nigel Muchenje', 'Tatenda Garwe', 'Kundai Bhebhe',
+  'Farai Zinyoro', 'Rufaro Hove', 'Denzel Mukondiwa',
+];
+
+const HELLENIC_NAMES = [
+  'Nikos Papadopoulos', 'Alexandros Moyo', 'Stefanos Sibanda', 'Luke Chibwe', 'Matthew Mutasa',
+  'Chris Georgiou', 'Andreas Chikomba', 'Jonathan Ndlovu', 'Costa Marere', 'Sebastian Katsande',
+  'Theo Mpofu', 'Daniel Sithole', 'Michael Mhandu', 'Joshua Banda', 'Nicholas Nyathi',
+  'Thomas Gumbo', 'Liam Charamba', 'Rohan Chigora', 'Caleb Patel', 'David Zinyoro',
+  'Simon Phiri', 'Kieran Makoni', 'Owen Mtetwa',
+];
+
+const EAGLESVALE_NAMES = [
+  'Tinashe Chikwava', 'Munashe Mudzengerere', 'Kudakwashe Nyoni', 'Panashe Masimba', 'Simba Chari',
+  'Farai Chakabva', 'Tatenda Mutasa', 'Denzel Muchenje', 'Takunda Sithole', 'Tendai Mpofu',
+  'Tadiwa Gumbo', 'Anesu Ndlovu', 'Rufaro Chigwada', 'Blessed Sibanda', 'Kundai Garwe',
+  'Nyasha Shumba', 'Tawanda Moyo', 'Chiedza Marere', 'Ngoni Mhandu', 'Vusa Makoni',
+  'Brian Chikomba', 'Shingirai Bhebhe', 'Nigel Hove',
+];
+
+type RawTeamData = Omit<TeamData, 'tactics'> & { tactics: Partial<TeamTactics> };
+
+const RAW_INITIAL_TEAMS: RawTeamData[] = [
   {
     id: 'zimbabwe',
     name: 'Zimbabwe Sables',
@@ -378,6 +586,7 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'sash',
     },
     flagColors: ['#006400', '#FFD200', '#D40000'],
+    badgeEmblem: 'eagle',
     stadiumName: 'Harare National Sports Stadium',
     players: createRoster('zimbabwe', 'Zimbabwe Sables', 'Zimbabwe', ZIMBABWE_NAMES, 83, SKIN_TONES_ZIM, '#FACC15'),
     tactics: { attackWidth: 'wide', defenseLineSpeed: 'balanced', kickingFrequency: 'balanced' },
@@ -409,6 +618,7 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'sash',
     },
     flagColors: ['#007A4D', '#FFB612', '#DE3831'],
+    badgeEmblem: 'shield',
     stadiumName: 'Cape Town Stadium',
     players: createRoster('south_africa', 'South Africa', 'South Africa', SOUTH_AFRICA_NAMES, 89, SKIN_TONES_SA, '#D4AF37'),
     tactics: { attackWidth: 'balanced', defenseLineSpeed: 'blitz', kickingFrequency: 'high' },
@@ -420,7 +630,7 @@ export const INITIAL_TEAMS: TeamData[] = [
     code: 'PES',
     tier: 'school',
     country: 'Zimbabwe',
-    rating: 72,
+    rating: 73,
     homeKit: {
       primary: '#6B1224',
       secondary: '#FACC15',
@@ -440,8 +650,9 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'stripes',
     },
     flagColors: ['#6B1224', '#FACC15', '#1F2937'],
+    badgeEmblem: 'tiger',
     stadiumName: 'Jubilee Field, Harare',
-    players: createRoster('prince_edward', 'Prince Edward School', 'Zimbabwe', PRINCE_EDWARD_NAMES, 72, SKIN_TONES_ZIM, '#FACC15'),
+    players: createRoster('prince_edward', 'Prince Edward School', 'Zimbabwe', PRINCE_EDWARD_NAMES, 73, SKIN_TONES_ZIM, '#FACC15'),
     tactics: { attackWidth: 'wide', defenseLineSpeed: 'balanced', kickingFrequency: 'low' },
   },
   {
@@ -451,7 +662,7 @@ export const INITIAL_TEAMS: TeamData[] = [
     code: 'SGC',
     tier: 'school',
     country: 'Zimbabwe',
-    rating: 71,
+    rating: 73,
     homeKit: {
       primary: '#1E3A8A',
       secondary: '#FBBF24',
@@ -471,8 +682,9 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'sash',
     },
     flagColors: ['#1E3A8A', '#FBBF24', '#FFFFFF'],
-    stadiumName: 'Hartmann Hill Field',
-    players: createRoster('st_georges', "St George's College", 'Zimbabwe', ST_GEORGES_NAMES, 71, SKIN_TONES_ZIM, '#38BDF8'),
+    badgeEmblem: 'dragon',
+    stadiumName: 'Hartmann Hill Field, Harare',
+    players: createRoster('st_georges', "St George's College", 'Zimbabwe', ST_GEORGES_NAMES, 73, SKIN_TONES_ZIM, '#38BDF8'),
     tactics: { attackWidth: 'balanced', defenseLineSpeed: 'balanced', kickingFrequency: 'balanced' },
   },
   {
@@ -1032,6 +1244,7 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'sash',
     },
     flagColors: ['#1E293B', '#38BDF8', '#FFFFFF'],
+    badgeEmblem: 'falcon',
     stadiumName: 'Esigodini Main Field, Bulawayo',
     players: createRoster('falcon_college', 'Falcon College', 'Zimbabwe', FALCON_NAMES, 73, SKIN_TONES_SA, '#38BDF8'),
     tactics: { attackWidth: 'wide', defenseLineSpeed: 'blitz', kickingFrequency: 'balanced' },
@@ -1063,6 +1276,7 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'solid',
     },
     flagColors: ['#7F1D1D', '#FFFFFF', '#D4AF37'],
+    badgeEmblem: 'crown',
     stadiumName: 'Calder Field, Marondera',
     players: createRoster('peterhouse', 'Peterhouse Boys', 'Zimbabwe', PETERHOUSE_NAMES, 73, SKIN_TONES_SA, '#D4AF37'),
     tactics: { attackWidth: 'wide', defenseLineSpeed: 'balanced', kickingFrequency: 'balanced' },
@@ -1094,6 +1308,7 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'stripes',
     },
     flagColors: ['#111827', '#FFFFFF', '#EAB308'],
+    badgeEmblem: 'bulldog',
     stadiumName: 'Churchill High Field, Eastlea',
     players: createRoster('churchill', 'Churchill School', 'Zimbabwe', CHURCHILL_NAMES, 72, SKIN_TONES_ZIM, '#EAB308'),
     tactics: { attackWidth: 'wide', defenseLineSpeed: 'blitz', kickingFrequency: 'low' },
@@ -1125,6 +1340,7 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'hoops',
     },
     flagColors: ['#064E3B', '#FFFFFF', '#FBBF24'],
+    badgeEmblem: 'ram',
     stadiumName: 'Rolf Valley Field, Harare',
     players: createRoster('st_johns', "St John's College", 'Zimbabwe', ST_JOHNS_NAMES, 72, SKIN_TONES_SA, '#10B981'),
     tactics: { attackWidth: 'balanced', defenseLineSpeed: 'balanced', kickingFrequency: 'balanced' },
@@ -1156,6 +1372,7 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'solid',
     },
     flagColors: ['#0F766E', '#F8FAFC', '#FACC15'],
+    badgeEmblem: 'shield',
     stadiumName: 'Christian Brothers Field, Bulawayo',
     players: createRoster('cbc_bulawayo', 'CBC Bulawayo', 'Zimbabwe', CBC_BULAWAYO_NAMES, 70, SKIN_TONES_ZIM, '#14B8A6'),
     tactics: { attackWidth: 'balanced', defenseLineSpeed: 'balanced', kickingFrequency: 'low' },
@@ -1187,11 +1404,206 @@ export const INITIAL_TEAMS: TeamData[] = [
       pattern: 'sash',
     },
     flagColors: ['#4338CA', '#FACC15', '#FFFFFF'],
+    badgeEmblem: 'lion',
     stadiumName: 'Lomagundi Field, Chinhoyi',
     players: createRoster('lomagundi', 'Lomagundi College', 'Zimbabwe', LOMAGUNDI_NAMES, 70, SKIN_TONES_SA, '#FACC15'),
     tactics: { attackWidth: 'wide', defenseLineSpeed: 'balanced', kickingFrequency: 'low' },
   },
+  {
+    id: 'gateway',
+    name: 'Gateway Panthers',
+    shortName: 'Gateway',
+    code: 'GTW',
+    tier: 'school',
+    country: 'Zimbabwe',
+    rating: 71,
+    homeKit: {
+      primary: '#047857',
+      secondary: '#FACC15',
+      accent: '#FFFFFF',
+      shorts: '#111827',
+      socks: '#047857',
+      collar: '#FACC15',
+      pattern: 'sash',
+    },
+    awayKit: {
+      primary: '#FFFFFF',
+      secondary: '#047857',
+      accent: '#FACC15',
+      shorts: '#047857',
+      socks: '#FFFFFF',
+      collar: '#047857',
+      pattern: 'hoops',
+    },
+    flagColors: ['#047857', '#FACC15', '#111827'],
+    badgeEmblem: 'panther',
+    stadiumName: 'Gateway Field, Emerald Hill Harare',
+    players: createRoster('gateway', 'Gateway High School', 'Zimbabwe', GATEWAY_NAMES, 71, SKIN_TONES_ZIM, '#FACC15'),
+    tactics: { attackWidth: 'wide', defenseLineSpeed: 'blitz', kickingFrequency: 'low' },
+  },
+  {
+    id: 'hellenic',
+    name: 'Hellenic Spartans',
+    shortName: 'Hellenic',
+    code: 'HEL',
+    tier: 'school',
+    country: 'Zimbabwe',
+    rating: 71,
+    homeKit: {
+      primary: '#0369A1',
+      secondary: '#FFFFFF',
+      accent: '#FACC15',
+      shorts: '#FFFFFF',
+      socks: '#0369A1',
+      collar: '#FACC15',
+      pattern: 'stripes',
+    },
+    awayKit: {
+      primary: '#FFFFFF',
+      secondary: '#0369A1',
+      accent: '#FACC15',
+      shorts: '#0369A1',
+      socks: '#FFFFFF',
+      collar: '#0369A1',
+      pattern: 'solid',
+    },
+    flagColors: ['#0369A1', '#FFFFFF', '#FACC15'],
+    badgeEmblem: 'spartan',
+    stadiumName: 'Hellenic Academy Field, Harare',
+    players: createRoster('hellenic', 'Hellenic Academy', 'Zimbabwe', HELLENIC_NAMES, 71, SKIN_TONES_SA, '#38BDF8'),
+    tactics: { attackWidth: 'balanced', defenseLineSpeed: 'balanced', kickingFrequency: 'balanced' },
+  },
+  {
+    id: 'eaglesvale',
+    name: 'Eaglesvale Eagles',
+    shortName: 'Eaglesvale',
+    code: 'EGL',
+    tier: 'school',
+    country: 'Zimbabwe',
+    rating: 71,
+    homeKit: {
+      primary: '#14532D',
+      secondary: '#D6AA45',
+      accent: '#C62828',
+      shorts: '#111827',
+      socks: '#14532D',
+      collar: '#D6AA45',
+      pattern: 'hoops',
+    },
+    awayKit: {
+      primary: '#FFFFFF',
+      secondary: '#14532D',
+      accent: '#D6AA45',
+      shorts: '#14532D',
+      socks: '#FFFFFF',
+      collar: '#14532D',
+      pattern: 'sash',
+    },
+    flagColors: ['#14532D', '#D6AA45', '#C62828'],
+    badgeEmblem: 'eagle',
+    stadiumName: 'Eaglesvale Field, Willowvale Harare',
+    players: createRoster('eaglesvale', 'Eaglesvale High School', 'Zimbabwe', EAGLESVALE_NAMES, 71, SKIN_TONES_ZIM, '#D6AA45'),
+    tactics: { attackWidth: 'balanced', defenseLineSpeed: 'blitz', kickingFrequency: 'low' },
+  },
 ];
+
+export const INITIAL_TEAMS: TeamData[] = RAW_INITIAL_TEAMS.map((team) => ({
+  ...team,
+  tactics: deriveTeamTactics(team.tactics, team.id),
+}));
+
+export function createCustomSchoolTeam(config: {
+  name: string;
+  shortName: string;
+  code: string;
+  stadiumName: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  badgeEmblem: BadgeEmblem;
+}): TeamData {
+  const cleanName = config.name.trim() || 'Harare Academy XV';
+  const cleanShort = config.shortName.trim() || cleanName.split(' ')[0] || 'Academy';
+  const cleanCode = (config.code.trim() || cleanShort.slice(0, 3)).toUpperCase().slice(0, 3);
+  const customNames = [
+    'Takudzwa Dube', 'Panashe Moyo', 'Kudzai Ndlovu', 'Munashe Sibanda', 'Farai Chikomba',
+    'Tanaka Mpofu', 'Tinashe Ncube', 'Denzel Mhandu', 'Tatenda Gumbo', 'Malachi Chari',
+    'Anesu Nyathi', 'Rufaro Marere', 'Blessed Katsande', 'Tawanda Sithole', 'Chiedza Shumba',
+    'Simbarashe Hove', 'Kundai Makoni', 'Nyasha Bhebhe', 'Tendai Mutasa', 'Nigel Garwe',
+    'Vusa Muchenje', 'Brandon Chigora', 'Shingirai Banda',
+  ];
+  return {
+    id: 'custom_school',
+    name: cleanName,
+    shortName: cleanShort,
+    code: cleanCode,
+    tier: 'school',
+    country: 'Zimbabwe',
+    rating: 72,
+    homeKit: {
+      primary: config.primaryColor,
+      secondary: config.secondaryColor,
+      accent: config.accentColor,
+      shorts: '#111827',
+      socks: config.primaryColor,
+      collar: config.accentColor,
+      pattern: 'hoops',
+    },
+    awayKit: {
+      primary: '#F8FAFC',
+      secondary: config.primaryColor,
+      accent: config.accentColor,
+      shorts: config.primaryColor,
+      socks: '#F8FAFC',
+      collar: config.primaryColor,
+      pattern: 'sash',
+    },
+    flagColors: [config.primaryColor, config.secondaryColor, config.accentColor],
+    badgeEmblem: config.badgeEmblem,
+    isCustom: true,
+    stadiumName: config.stadiumName.trim() || `${cleanShort} Home Field, Zimbabwe`,
+    players: createRoster('custom_school', cleanName, 'Zimbabwe', customNames, 72, SKIN_TONES_ZIM, config.accentColor),
+    tactics: deriveTeamTactics({
+      overallStrategy: 'expansive',
+      attackFormation: '1-3-3-1',
+      defensiveSystem: 'drift',
+      playingTempo: 'fast_offload',
+      kickingStrategy: 'balanced',
+    }),
+  };
+}
+
+export function isDerbyMatch(homeId: string, awayId: string): { isDerby: boolean; label: string; isSuperDerby: boolean } {
+  const pair = [homeId, awayId].sort().join('__');
+  if (pair === 'prince_edward__st_georges') {
+    return {
+      isDerby: true,
+      isSuperDerby: true,
+      label: "THE BIGGEST DERBY · PRINCE EDWARD VS ST GEORGE'S",
+    };
+  }
+  if (
+    pair === 'churchill__prince_edward' ||
+    pair === 'st_georges__st_johns' ||
+    pair === 'falcon_college__peterhouse' ||
+    pair === 'gateway__hellenic' ||
+    pair === 'churchill__eaglesvale'
+  ) {
+    return {
+      isDerby: true,
+      isSuperDerby: false,
+      label: 'ZIMBABWE SCHOOLS RIVALRY DERBY',
+    };
+  }
+  if (homeId === 'custom_school' || awayId === 'custom_school') {
+    return {
+      isDerby: false,
+      isSuperDerby: false,
+      label: '',
+    };
+  }
+  return { isDerby: false, isSuperDerby: false, label: '' };
+}
 
 export function getTeamById(teams: TeamData[], id: string): TeamData {
   return teams.find((t) => t.id === id) ?? teams[0];

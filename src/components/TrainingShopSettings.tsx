@@ -3,13 +3,15 @@ import {
   ArrowLeft,
   Play,
   Check,
-  Sparkles,
+  ShieldCheck,
   Save,
   RotateCcw,
+  Monitor,
+  Volume2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   GameSettings,
-  GraphicsQuality,
   ResolutionPreset,
   SaveState,
   TrainingDrillType,
@@ -67,41 +69,41 @@ export const TrainingGroundScreen: React.FC<{
   ];
 
   return (
-    <div className="fixed inset-0 z-30 bg-[#07100b] flex flex-col">
-      <div className="px-6 py-4 bg-[#0b1610] border-b border-white/10 flex items-center gap-4">
+    <div className="fixed inset-0 z-30 bg-[#101010] flex flex-col text-white">
+      <div className="px-6 py-4 bg-[#123D2A]/35 border-b border-[#D6AA45]/35 flex items-center gap-4">
         <button
           onClick={onBack}
-          className="px-3 py-1.5 rounded bg-[#13231a] border border-white/15 text-xs font-semibold text-stone-200 hover:border-amber-400 flex items-center gap-1.5"
+          className="px-4 py-2 rounded-xl bg-[#123D2A] border border-[#D6AA45]/50 hover:border-[#D6AA45] text-xs font-bold text-white flex items-center gap-2 transition-all active:scale-95 whitespace-nowrap shrink-0"
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Menu</span>
+          <ArrowLeft className="w-4 h-4 text-[#D6AA45]" />
+          <span>MENU</span>
         </button>
         <div>
           <h2 className="font-display text-2xl font-extrabold text-white tracking-wide">
             TRAINING GROUND & RUGBY UNION TUTORIALS
           </h2>
-          <p className="text-xs text-stone-400">
+          <p className="text-xs text-stone-300">
             Practice core 15-a-side Rugby Union skills in live 3D and earn Career XP
           </p>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto rugby-scroll p-6 max-w-6xl w-full mx-auto space-y-6">
-        <div className="p-4 rounded-md bg-[#0c1711] border border-white/10 text-xs text-stone-300 grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="p-4 rounded-xl bg-[#123D2A]/25 border border-[#D6AA45]/30 text-xs text-stone-200 grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
-            <div className="font-bold text-amber-400 mb-1">1. Open Play & Possession</div>
+            <div className="font-bold text-[#D6AA45] mb-1">1. Open Play & Possession</div>
             <p>
               Rugby Union has <strong>no six-tackle limit</strong>. Retain possession across endless phases through tackles, rucks, and mauls until a score, kick, or turnover.
             </p>
           </div>
           <div>
-            <div className="font-bold text-amber-400 mb-1">2. Passing & Kicking</div>
+            <div className="font-bold text-[#D6AA45] mb-1">2. Passing & Kicking</div>
             <p>
-              Passes must travel flat or backward (<strong>Q / E</strong>). Use <strong>R</strong> for territory punts, <strong>T</strong> for grubbers, and <strong>G</strong> for 3-point drop goals.
+              Passes must travel flat or backward (<strong>Q / E</strong>). Use <strong>R</strong> for territory punts, <strong>H</strong> for High/Low height, <strong>T</strong> for grubbers, and <strong>G</strong> for 3-point drop goals.
             </p>
           </div>
           <div>
-            <div className="font-bold text-amber-400 mb-1">3. Set Pieces</div>
+            <div className="font-bold text-[#D6AA45] mb-1">3. Set Pieces</div>
             <p>
               Knock-ons and forward passes award an 8-player <strong>Scrum</strong>. Balls crossing touchlines award a contested <strong>Lineout</strong>.
             </p>
@@ -112,20 +114,20 @@ export const TrainingGroundScreen: React.FC<{
           {drills.map((d) => (
             <div
               key={d.id}
-              className="p-5 rounded-md bg-[#0c1711] border border-white/10 flex flex-col justify-between gap-4"
+              className="p-5 rounded-xl bg-[#161616] border border-[#D6AA45]/25 hover:border-[#D6AA45]/60 flex flex-col justify-between gap-4 transition-colors"
             >
               <div>
                 <h3 className="font-display text-xl font-bold text-white">{d.title}</h3>
                 <p className="text-xs text-stone-300 mt-1.5 leading-relaxed">{d.desc}</p>
-                <div className="text-[11px] font-semibold text-emerald-400 mt-2">
+                <div className="text-[11px] font-semibold text-[#D6AA45] mt-2">
                   {d.reward}
                 </div>
               </div>
               <button
                 onClick={() => onStartDrill(d.id)}
-                className="w-full py-2.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-2"
+                className="w-full py-2.5 px-4 rounded-xl bg-[#123D2A] hover:bg-[#19543b] border border-[#D6AA45]/55 hover:border-[#D6AA45] text-white font-display font-bold text-sm tracking-wider uppercase flex items-center justify-center gap-2 transition-all active:scale-[0.97]"
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
+                <Play className="w-4 h-4 text-[#D6AA45] fill-current" />
                 <span>Launch 3D Drill</span>
               </button>
             </div>
@@ -142,21 +144,21 @@ export const ShopAndSponsorsScreen: React.FC<{
   onBack: () => void;
 }> = ({ saveState, onUnlockItem, onBack }) => {
   return (
-    <div className="fixed inset-0 z-30 bg-[#07100b] flex flex-col">
-      <div className="px-6 py-4 bg-[#0b1610] border-b border-white/10 flex items-center justify-between">
+    <div className="fixed inset-0 z-30 bg-[#101010] flex flex-col text-white">
+      <div className="px-6 py-4 bg-[#123D2A]/35 border-b border-[#D6AA45]/35 flex items-center justify-between">
         <div className="flex items-center gap-4">
           <button
             onClick={onBack}
-            className="px-3 py-1.5 rounded bg-[#13231a] border border-white/15 text-xs font-semibold text-stone-200 hover:border-amber-400 flex items-center gap-1.5"
+            className="px-4 py-2 rounded-xl bg-[#123D2A] border border-[#D6AA45]/50 hover:border-[#D6AA45] text-xs font-bold text-white flex items-center gap-2 transition-all active:scale-95 whitespace-nowrap shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Menu</span>
+            <ArrowLeft className="w-4 h-4 text-[#D6AA45]" />
+            <span>MENU</span>
           </button>
           <h2 className="font-display text-2xl font-extrabold text-white tracking-wide">
             CLUB SHOP & OFFICIAL SPONSORS
           </h2>
         </div>
-        <div className="font-mono-num text-sm font-bold text-amber-400">
+        <div className="font-mono-num text-sm font-bold text-[#D6AA45]">
           {saveState.credits.toLocaleString()} CR
         </div>
       </div>
@@ -180,16 +182,16 @@ export const ShopAndSponsorsScreen: React.FC<{
               return (
                 <div
                   key={item.id}
-                  className="p-4 rounded-md bg-[#0c1711] border border-white/10 flex flex-col justify-between gap-3"
+                  className="p-4 rounded-xl bg-[#161616] border border-[#D6AA45]/25 flex flex-col justify-between gap-3"
                 >
                   <div className="flex items-start gap-3">
                     <span
-                      className="w-9 h-9 rounded border border-white/20 shrink-0"
+                      className="w-9 h-9 rounded-lg border border-[#D6AA45]/40 shrink-0"
                       style={{ backgroundColor: item.colorSwatch }}
                     />
                     <div>
                       <div className="text-sm font-bold text-white">{item.name}</div>
-                      <div className="text-[11px] text-amber-400 capitalize">
+                      <div className="text-[11px] text-[#D6AA45] capitalize">
                         {item.category}
                       </div>
                       <p className="text-xs text-stone-400 mt-1">{item.description}</p>
@@ -201,25 +203,25 @@ export const ShopAndSponsorsScreen: React.FC<{
                     onClick={() =>
                       onUnlockItem(item.id, item.price, item.colorSwatch, item.category)
                     }
-                    className={`w-full py-2 rounded text-xs font-bold flex items-center justify-center gap-1.5 ${
+                    className={`w-full py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border transition-all active:scale-[0.97] ${
                       equipped
-                        ? 'bg-emerald-900 border border-emerald-400 text-emerald-200'
+                        ? 'bg-[#123D2A] border-[#D6AA45] text-[#D6AA45]'
                         : owned
-                        ? 'bg-[#14221b] border border-white/20 text-white hover:border-amber-400'
+                        ? 'bg-[#1f1f1f] border-[#D6AA45]/45 text-white hover:border-[#D6AA45]'
                         : saveState.credits >= item.price
-                        ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
-                        : 'bg-stone-900 text-stone-500 border border-white/5 cursor-not-allowed'
+                        ? 'bg-[#D6AA45] border-[#D6AA45] text-[#101010] hover:brightness-110'
+                        : 'bg-[#181818] text-stone-500 border-white/10 cursor-not-allowed'
                     }`}
                   >
                     {equipped ? (
                       <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Equipped</span>
+                        <Check className="w-4 h-4" />
+                        <span>EQUIPPED</span>
                       </>
                     ) : owned ? (
-                      <span>Equip</span>
+                      <span>EQUIP</span>
                     ) : (
-                      <span>Unlock · {item.price} CR</span>
+                      <span>UNLOCK · {item.price} CR</span>
                     )}
                   </button>
                 </div>
@@ -263,14 +265,14 @@ export const StatisticsScreen: React.FC<{
   ];
 
   return (
-    <div className="fixed inset-0 z-30 bg-[#07100b] flex flex-col">
-      <div className="px-6 py-4 bg-[#0b1610] border-b border-white/10 flex items-center gap-4">
+    <div className="fixed inset-0 z-30 bg-[#101010] flex flex-col text-white">
+      <div className="px-6 py-4 bg-[#123D2A]/35 border-b border-[#D6AA45]/35 flex items-center gap-4">
         <button
           onClick={onBack}
-          className="px-3 py-1.5 rounded bg-[#13231a] border border-white/15 text-xs font-semibold text-stone-200 hover:border-amber-400 flex items-center gap-1.5"
+          className="px-4 py-2 rounded-xl bg-[#123D2A] border border-[#D6AA45]/50 hover:border-[#D6AA45] text-xs font-bold text-white flex items-center gap-2 transition-all active:scale-95 whitespace-nowrap shrink-0"
         >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          <span>Menu</span>
+          <ArrowLeft className="w-4 h-4 text-[#D6AA45]" />
+          <span>MENU</span>
         </button>
         <h2 className="font-display text-2xl font-extrabold text-white tracking-wide">
           MATCH & CAREER STATISTICS
@@ -282,10 +284,10 @@ export const StatisticsScreen: React.FC<{
           {rows.map(([label, val]) => (
             <div
               key={String(label)}
-              className="p-4 rounded-md bg-[#0c1711] border border-white/10 flex items-center justify-between"
+              className="p-4 rounded-xl bg-[#161616] border border-[#D6AA45]/25 flex items-center justify-between"
             >
               <span className="text-xs font-medium text-stone-300">{label}</span>
-              <span className="font-mono-num text-xl font-bold text-amber-400">{val}</span>
+              <span className="font-mono-num text-xl font-bold text-[#D6AA45]">{val}</span>
             </div>
           ))}
         </div>
@@ -302,227 +304,126 @@ export const SettingsScreen: React.FC<{
   onResetSave: () => void;
   onBack: () => void;
 }> = ({ settings, lastSavedAt, onUpdateSettings, onManualSave, onResetSave, onBack }) => {
-  const applyQualityPreset = (quality: GraphicsQuality) => {
-    const presetConfigs: Record<GraphicsQuality, Partial<GameSettings>> = {
-      low: {
-        quality: 'low',
-        resolution: '1080p',
-        targetFps: 30,
-        shadows: false,
-        crowdQuality: 'low',
-        antiAliasing: false,
-      },
-      medium: {
-        quality: 'medium',
-        resolution: '1080p',
-        targetFps: 60,
-        shadows: true,
-        crowdQuality: 'high',
-        antiAliasing: true,
-      },
-      high: {
-        quality: 'high',
-        resolution: '1440p',
-        targetFps: 60,
-        shadows: true,
-        crowdQuality: 'high',
-        antiAliasing: true,
-      },
-      ultra: {
-        quality: 'ultra',
-        resolution: '1440p',
-        targetFps: 60,
-        shadows: true,
-        crowdQuality: 'high',
-        antiAliasing: true,
-      },
-    };
-    onUpdateSettings({
-      ...settings,
-      ...presetConfigs[quality],
-      dynamicResolution: true,
-    });
-  };
-
-  const autoRecommend = () => {
-    const cores = navigator.hardwareConcurrency || 4;
-    const isMobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
-    const quality: GraphicsQuality =
-      isMobile && cores <= 4 ? 'medium' : cores >= 8 ? 'high' : 'medium';
-    applyQualityPreset(quality);
-  };
-
-  const presetCards: Array<{
-    id: GraphicsQuality;
-    title: string;
-    spec: string;
-    detail: string;
-  }> = [
-    {
-      id: 'low',
-      title: 'Low',
-      spec: '1080p · 30 FPS',
-      detail: 'Static coloured crowd, shadows off, flat bright pitch',
-    },
-    {
-      id: 'medium',
-      title: 'Medium (Recommended)',
-      spec: '1080p · 60 FPS',
-      detail: 'Cheering crowd, soft shadows, bright mowing lines',
-    },
-    {
-      id: 'high',
-      title: 'High (Best Look)',
-      spec: '1440p · 60 FPS',
-      detail: 'Flags, try confetti, shiny grass & night floodlight glow',
-    },
-    {
-      id: 'ultra',
-      title: 'Ultra',
-      spec: '1440p · 60 FPS',
-      detail: 'All High effects + slow-mo try finish & extra glow',
-    },
-  ];
-
   return (
-    <div className="fixed inset-0 z-30 bg-[#07100b] flex flex-col">
-      <div className="px-6 py-4 bg-[#0b1610] border-b border-white/10 flex flex-wrap items-center justify-between gap-4">
+    <div className="fixed inset-0 z-30 bg-[#101010] flex flex-col text-white">
+      <div className="px-6 py-4 bg-[#123D2A]/35 border-b border-[#D6AA45]/35 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           <button
             onClick={onBack}
-            className="px-3 py-1.5 rounded bg-[#13231a] border border-white/15 text-xs font-semibold text-stone-200 hover:border-amber-400 flex items-center gap-1.5"
+            className="px-4 py-2 rounded-xl bg-[#123D2A] border border-[#D6AA45]/50 hover:border-[#D6AA45] text-xs font-bold text-white flex items-center gap-2 transition-all active:scale-95 whitespace-nowrap shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Menu</span>
+            <ArrowLeft className="w-4 h-4 text-[#D6AA45]" />
+            <span>MENU</span>
           </button>
           <h2 className="font-display text-2xl font-extrabold text-white tracking-wide">
             GRAPHICS, AUDIO, CONTROLS & SAVE DATA
           </h2>
         </div>
 
-        <button
-          onClick={autoRecommend}
-          className="px-3 py-1.5 rounded bg-emerald-800 hover:bg-emerald-700 text-xs font-bold text-white flex items-center gap-1.5"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-          <span>Auto-Recommend Hardware Preset</span>
-        </button>
+        <div className="px-3.5 py-1.5 rounded-xl bg-[#123D2A] border border-[#D6AA45] text-xs font-bold text-[#D6AA45] flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4" />
+          <span>HIGH QUALITY EDITION · 60 FPS</span>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto rugby-scroll p-6 max-w-6xl w-full mx-auto grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
-        {/* Graphics */}
-        <div className="p-5 rounded-md bg-[#0c1711] border border-white/10 space-y-4">
-          <h3 className="font-display text-xl font-bold text-white">Graphics & Performance</h3>
+        {/* Graphics — Single Locked HIGH QUALITY Mode */}
+        <div className="p-5 rounded-xl bg-[#161616] border border-[#D6AA45]/30 space-y-4">
+          <h3 className="font-display text-xl font-bold text-white flex items-center gap-2">
+            <Monitor className="w-5 h-5 text-[#D6AA45]" />
+            <span>Graphics & Resolution</span>
+          </h3>
+
+          <div className="p-3.5 rounded-xl bg-[#123D2A]/55 border border-[#D6AA45] space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-display text-base font-extrabold text-white tracking-wide">
+                HIGH QUALITY
+              </span>
+              <span className="font-mono-num text-[11px] font-bold text-[#D6AA45]">
+                60 FPS · LOCKED
+              </span>
+            </div>
+            <p className="text-[11px] text-stone-200 leading-relaxed">
+              Maximum fidelity active: detailed 3D stadium, bright mowing turf, soft shadows, animated crowd, flags, confetti, floodlight glow, and slow-mo try replays.
+            </p>
+          </div>
 
           <div>
-            <label className="block text-stone-400 mb-1.5">Quality Mode</label>
-            <div className="grid grid-cols-1 gap-1.5">
-              {presetCards.map((tier) => {
-                const active = settings.quality === tier.id;
+            <label className="block text-stone-300 font-semibold mb-2">
+              Display Resolution Target
+            </label>
+            <div className="grid grid-cols-1 gap-2">
+              {(
+                [
+                  ['1080p', '1080p Full HD (Default)', '1920 × 1080 · Fast & Razor-Sharp'],
+                  ['1440p', '1440p QHD (High Mode)', '2560 × 1440 · Maximum Clarity'],
+                ] as Array<[ResolutionPreset, string, string]>
+              ).map(([preset, title, sub]) => {
+                const active = settings.resolution === preset;
                 return (
                   <button
-                    key={tier.id}
+                    key={preset}
                     type="button"
-                    onClick={() => applyQualityPreset(tier.id)}
-                    className={`w-full text-left px-3 py-2 rounded-md border transition-colors ${
+                    onClick={() => onUpdateSettings({ ...settings, resolution: preset })}
+                    className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-all active:scale-[0.98] ${
                       active
-                        ? 'bg-emerald-950/90 border-amber-400 text-white'
-                        : 'bg-[#07100b] border-white/10 text-stone-300 hover:border-white/30'
+                        ? 'bg-[#123D2A] border-[#D6AA45] text-white ring-1 ring-[#D6AA45]/70'
+                        : 'bg-[#101010] border-white/15 text-stone-300 hover:border-[#D6AA45]/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-xs">{tier.title}</span>
-                      <span className="font-mono-num text-[11px] text-amber-300 font-semibold">
-                        {tier.spec}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-stone-400 mt-0.5">{tier.detail}</div>
+                    <div className="font-bold text-xs">{title}</div>
+                    <div className="text-[11px] text-[#D6AA45] mt-0.5">{sub}</div>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div>
-            <label className="block text-stone-400 mb-1">Resolution (1080p / 1440p)</label>
-            <select
-              value={settings.resolution}
-              onChange={(e) =>
-                onUpdateSettings({ ...settings, resolution: e.target.value as ResolutionPreset })
-              }
-              className="w-full px-3 py-2 rounded bg-[#07100b] border border-white/15 text-white"
-            >
-              <option value="1080p">1080p Full HD · 1920 × 1080 (Default)</option>
-              <option value="1440p">1440p QHD · 2560 × 1440 (High Mode)</option>
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
+          <label className="flex items-center justify-between py-1.5 px-1">
             <div>
-              <label className="block text-stone-400 mb-1">Frame Rate Cap</label>
-              <select
-                value={settings.targetFps}
-                onChange={(e) =>
-                  onUpdateSettings({ ...settings, targetFps: Number(e.target.value) as 60 | 30 })
-                }
-                className="w-full px-2.5 py-2 rounded bg-[#07100b] border border-white/15 text-white"
-              >
-                <option value={60}>60 FPS</option>
-                <option value={30}>30 FPS (Battery Saver)</option>
-              </select>
+              <div className="text-stone-200 font-semibold">Adaptive Resolution Scaling</div>
+              <div className="text-[10px] text-stone-400">
+                Maintains smooth 60 FPS without reducing High visuals
+              </div>
             </div>
-            <div>
-              <label className="block text-stone-400 mb-1">Crowd Density</label>
-              <select
-                value={settings.crowdQuality}
-                onChange={(e) =>
-                  onUpdateSettings({
-                    ...settings,
-                    crowdQuality: e.target.value as 'low' | 'high',
-                  })
-                }
-                className="w-full px-2.5 py-2 rounded bg-[#07100b] border border-white/15 text-white"
-              >
-                <option value="high">Full Colourful Crowd</option>
-                <option value="low">Compact Crowd</option>
-              </select>
-            </div>
-          </div>
-
-          <label className="flex items-center justify-between py-1">
-            <span className="text-stone-300">Dynamic Shadows</span>
             <input
               type="checkbox"
-              checked={settings.shadows}
-              onChange={(e) => onUpdateSettings({ ...settings, shadows: e.target.checked })}
-              className="accent-amber-400"
+              checked={settings.dynamicResolution}
+              onChange={(e) =>
+                onUpdateSettings({ ...settings, dynamicResolution: e.target.checked })
+              }
+              className="accent-[#D6AA45] w-4 h-4"
             />
           </label>
-          <label className="flex items-center justify-between py-1">
-            <span className="text-stone-300">Anti-Aliasing</span>
+
+          <label className="flex items-center justify-between py-1.5 px-1">
+            <span className="text-stone-200 font-semibold">Anti-Aliasing</span>
             <input
               type="checkbox"
               checked={settings.antiAliasing}
               onChange={(e) =>
                 onUpdateSettings({ ...settings, antiAliasing: e.target.checked })
               }
-              className="accent-amber-400"
+              className="accent-[#D6AA45] w-4 h-4"
             />
           </label>
         </div>
 
         {/* Audio */}
-        <div className="p-5 rounded-md bg-[#0c1711] border border-white/10 space-y-4">
-          <h3 className="font-display text-xl font-bold text-white">Audio & Stadium Sound</h3>
+        <div className="p-5 rounded-xl bg-[#161616] border border-[#D6AA45]/30 space-y-4">
+          <h3 className="font-display text-xl font-bold text-white flex items-center gap-2">
+            <Volume2 className="w-5 h-5 text-[#D6AA45]" />
+            <span>Audio & Stadium Sound</span>
+          </h3>
           <label className="flex items-center justify-between py-1">
-            <span className="text-stone-300">Master Mute</span>
+            <span className="text-stone-200 font-semibold">Master Mute</span>
             <input
               type="checkbox"
               checked={settings.audioMasterMuted}
               onChange={(e) =>
                 onUpdateSettings({ ...settings, audioMasterMuted: e.target.checked })
               }
-              className="accent-amber-400"
+              className="accent-[#D6AA45] w-4 h-4"
             />
           </label>
 
@@ -538,7 +439,9 @@ export const SettingsScreen: React.FC<{
             <div key={key} className="space-y-1">
               <div className="flex justify-between text-stone-300">
                 <span>{label}</span>
-                <span className="font-mono-num">{Math.round(settings[key] * 100)}%</span>
+                <span className="font-mono-num text-[#D6AA45]">
+                  {Math.round(settings[key] * 100)}%
+                </span>
               </div>
               <input
                 type="range"
@@ -549,18 +452,23 @@ export const SettingsScreen: React.FC<{
                 onChange={(e) =>
                   onUpdateSettings({ ...settings, [key]: Number(e.target.value) })
                 }
-                className="w-full accent-amber-400"
+                className="w-full accent-[#D6AA45]"
               />
             </div>
           ))}
         </div>
 
         {/* Controls & Match Rules & Save */}
-        <div className="p-5 rounded-md bg-[#0c1711] border border-white/10 space-y-4">
-          <h3 className="font-display text-xl font-bold text-white">Controls, Rules & Save</h3>
+        <div className="p-5 rounded-xl bg-[#161616] border border-[#D6AA45]/30 space-y-4">
+          <h3 className="font-display text-xl font-bold text-white flex items-center gap-2">
+            <SlidersHorizontal className="w-5 h-5 text-[#D6AA45]" />
+            <span>Controls, Rules & Save</span>
+          </h3>
 
           <div>
-            <label className="block text-stone-400 mb-1">Match Game Time (2 Halves)</label>
+            <label className="block text-stone-300 font-semibold mb-1">
+              Match Game Time (2 Halves)
+            </label>
             <select
               value={settings.matchHalfMinutes}
               onChange={(e) =>
@@ -569,7 +477,7 @@ export const SettingsScreen: React.FC<{
                   matchHalfMinutes: Number(e.target.value) as 1 | 2 | 3 | 5 | 10 | 40,
                 })
               }
-              className="w-full px-3 py-2 rounded bg-[#07100b] border border-white/15 text-white"
+              className="w-full px-3 py-2.5 rounded-xl bg-[#101010] border border-[#D6AA45]/35 text-white focus:border-[#D6AA45] focus:outline-none"
             >
               <option value={1}>2 Minutes Total (2 × 1 min halves)</option>
               <option value={2}>4 Minutes Total (2 × 2 min halves · Standard)</option>
@@ -581,7 +489,9 @@ export const SettingsScreen: React.FC<{
           </div>
 
           <div>
-            <label className="block text-stone-400 mb-1">Touch Controls Overlay</label>
+            <label className="block text-stone-300 font-semibold mb-1">
+              Touch Controls Overlay
+            </label>
             <select
               value={settings.touchControlsEnabled}
               onChange={(e) =>
@@ -590,7 +500,7 @@ export const SettingsScreen: React.FC<{
                   touchControlsEnabled: e.target.value as 'auto' | 'always' | 'off',
                 })
               }
-              className="w-full px-3 py-2 rounded bg-[#07100b] border border-white/15 text-white"
+              className="w-full px-3 py-2.5 rounded-xl bg-[#101010] border border-[#D6AA45]/35 text-white focus:border-[#D6AA45] focus:outline-none"
             >
               <option value="auto">Auto-Detect Touchscreen</option>
               <option value="always">Always Show Mobile Pad</option>
@@ -601,7 +511,9 @@ export const SettingsScreen: React.FC<{
           <div className="space-y-1">
             <div className="flex justify-between text-stone-300">
               <span>Touch Button Scale</span>
-              <span className="font-mono-num">{settings.buttonScale.toFixed(2)}×</span>
+              <span className="font-mono-num text-[#D6AA45]">
+                {settings.buttonScale.toFixed(2)}×
+              </span>
             </div>
             <input
               type="range"
@@ -612,19 +524,19 @@ export const SettingsScreen: React.FC<{
               onChange={(e) =>
                 onUpdateSettings({ ...settings, buttonScale: Number(e.target.value) })
               }
-              className="w-full accent-amber-400"
+              className="w-full accent-[#D6AA45]"
             />
           </div>
 
           <label className="flex items-center justify-between py-1">
-            <span className="text-stone-300">Auto-Switch Nearest Defender</span>
+            <span className="text-stone-200 font-semibold">Auto-Switch Nearest Defender</span>
             <input
               type="checkbox"
               checked={settings.autoSwitchDefender}
               onChange={(e) =>
                 onUpdateSettings({ ...settings, autoSwitchDefender: e.target.checked })
               }
-              className="accent-amber-400"
+              className="accent-[#D6AA45] w-4 h-4"
             />
           </label>
 
@@ -635,17 +547,17 @@ export const SettingsScreen: React.FC<{
             <div className="flex gap-2">
               <button
                 onClick={onManualSave}
-                className="flex-1 py-2 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-bold flex items-center justify-center gap-1.5"
+                className="flex-1 py-2.5 rounded-xl bg-[#123D2A] hover:bg-[#19543b] border border-[#D6AA45]/60 hover:border-[#D6AA45] text-white font-bold flex items-center justify-center gap-1.5 transition-all active:scale-[0.97]"
               >
-                <Save className="w-3.5 h-3.5" />
-                <span>Save Now</span>
+                <Save className="w-4 h-4 text-[#D6AA45]" />
+                <span>SAVE NOW</span>
               </button>
               <button
                 onClick={onResetSave}
-                className="px-3 py-2 rounded bg-[#14221b] border border-rose-500/40 text-rose-300 hover:bg-rose-950 flex items-center justify-center gap-1"
+                className="px-3.5 py-2.5 rounded-xl bg-[#C62828]/20 border border-[#C62828]/70 text-white hover:bg-[#C62828]/40 flex items-center justify-center gap-1.5 font-bold transition-all active:scale-[0.97]"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset</span>
+                <span>RESET</span>
               </button>
             </div>
           </div>
